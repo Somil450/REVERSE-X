@@ -1,0 +1,86 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 620" width="1120" height="620" role="img" aria-label="REVERSE-X System Architecture">
+  <rect width="1120" height="620" rx="14" fill="#020617"/>
+  <text x="36" y="42" font-family="ui-sans-serif, system-ui, sans-serif" font-size="22" font-weight="700" fill="#f8fafc">REVERSE-X Clean Modular Monolith Architecture</text>
+  <text x="36" y="64" font-family="ui-sans-serif, system-ui, sans-serif" font-size="13" fill="#94a3b8">Strict dependency inversion across Control, Security, Observation, SCARE Intelligence, Reconstruction, and Sandbox Verification Planes</text>
+
+  <!-- Plane 1: Presentation & Control -->
+  <rect x="36" y="88" width="1048" height="100" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="54" y="110" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#38bdf8">PRESENTATION &amp; CONTROL PLANE</text>
+  <rect x="54" y="122" width="310" height="50" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="209" y="145" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">6-Workspace Dashboard (apps/dashboard)</text>
+  <text x="209" y="162" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">React 18 · TS · React Flow · Monaco · Recharts</text>
+
+  <rect x="404" y="122" width="310" height="50" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="559" y="145" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">FastAPI Control Plane (apps/api)</text>
+  <text x="559" y="162" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">REST + WebSocket · Alembic · SQLAlchemy</text>
+
+  <rect x="754" y="122" width="310" height="50" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="909" y="145" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">LangGraph 17-Node Engine</text>
+  <text x="909" y="162" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">JobStateMachine · Checkpoints · NEEDS_REVIEW</text>
+
+  <!-- Security Boundary -->
+  <rect x="36" y="204" width="1048" height="58" rx="10" fill="#172554" stroke="#22d3ee" stroke-width="1.4"/>
+  <text x="560" y="229" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#67e8f9">SECURITY POLICY ENGINE (core/security/policy.py · guardrails.py · code_scanner.py)</text>
+  <text x="560" y="248" text-anchor="middle" font-family="ui-monospace, monospace" font-size="11" fill="#bae6fd">Domain Allowlist · SSRF IP Guard · Destructive Action Pause · Secret Redaction · Prompt-Injection Fence · AST Scanner</text>
+
+  <!-- Middle Grid: Observation + Intelligence -->
+  <rect x="36" y="280" width="510" height="156" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="54" y="304" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#38bdf8">OBSERVATION PLANE</text>
+  <rect x="54" y="318" width="226" height="46" rx="7" fill="#1e293b" stroke="#334155"/>
+  <text x="167" y="339" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">Playwright + CDP Driver</text>
+  <text x="167" y="355" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">DOM · ARIA · Storage Redaction</text>
+
+  <rect x="298" y="318" width="228" height="46" rx="7" fill="#1e293b" stroke="#334155"/>
+  <text x="412" y="339" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">Discovery Engine</text>
+  <text x="412" y="355" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">BFS / DFS / Priority · State Hash</text>
+
+  <rect x="54" y="376" width="226" height="46" rx="7" fill="#1e293b" stroke="#334155"/>
+  <text x="167" y="397" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">Interaction Engine</text>
+  <text x="167" y="413" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Forms · Switches · Sliders · Modals</text>
+
+  <rect x="298" y="376" width="228" height="46" rx="7" fill="#1e293b" stroke="#334155"/>
+  <text x="412" y="397" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">Network &amp; API Intelligence</text>
+  <text x="412" y="413" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Action Correlation · OpenAPI 3.1</text>
+
+  <rect x="574" y="280" width="510" height="156" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="592" y="304" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#38bdf8">SCARE INTELLIGENCE &amp; EVIDENCE PLANE</text>
+  <rect x="592" y="318" width="226" height="46" rx="7" fill="#1e293b" stroke="#334155"/>
+  <text x="705" y="339" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">Immutable Evidence Store</text>
+  <text x="705" y="355" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">SHA-256 · observed/inferred/unresolved</text>
+
+  <rect x="836" y="318" width="228" height="46" rx="7" fill="#1e293b" stroke="#334155"/>
+  <text x="950" y="339" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">Behavioral IR + AALpy</text>
+  <text x="950" y="355" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">EFSM · RPNI · Dynamic Normalizer</text>
+
+  <rect x="592" y="376" width="226" height="46" rx="7" fill="#1e293b" stroke="#334155"/>
+  <text x="705" y="397" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">Executable Hypotheses + Z3</text>
+  <text x="705" y="413" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">AST Eval · SMT Distinguisher</text>
+
+  <rect x="836" y="376" width="228" height="46" rx="7" fill="#1e293b" stroke="#334155"/>
+  <text x="950" y="397" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">Cost-Aware IG Selector</text>
+  <text x="950" y="413" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">[IG(e) + λS(e)] / [1 + αC(e) + βT(e)]</text>
+
+  <!-- Bottom: Synthesis, Verification & Export -->
+  <rect x="36" y="454" width="1048" height="130" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="54" y="478" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#38bdf8">RECONSTRUCTION, DIFFERENTIAL VERIFICATION &amp; BENCHMARK PLANE</text>
+
+  <rect x="54" y="492" width="240" height="72" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="174" y="517" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">Backend &amp; DB Synthesis</text>
+  <text x="174" y="536" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">FastAPI · SQLAlchemy · DDL · Seed</text>
+  <text x="174" y="551" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#67e8f9">501 Stubs for Unresolved Rules</text>
+
+  <rect x="314" y="492" width="240" height="72" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="434" y="517" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">Frontend Synthesis</text>
+  <text x="434" y="536" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">React + TypeScript + Vite</text>
+  <text x="434" y="551" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#67e8f9">Wired strictly to reconstructed API</text>
+
+  <rect x="574" y="492" width="250" height="72" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="699" y="517" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600" fill="#f1f5f9">Sandbox &amp; Differential Repair</text>
+  <text x="699" y="536" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Scrubbed Env · Counterexamples</text>
+  <text x="699" y="551" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#67e8f9">Bounded Regression-Safe Patching</text>
+
+  <rect x="844" y="492" width="220" height="72" rx="8" fill="#083344" stroke="#22d3ee"/>
+  <text x="954" y="517" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="600" fill="#ffffff">Export &amp; ReverseBench</text>
+  <text x="954" y="536" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#a5f3fc">Standalone .ZIP · Reports</text>
+  <text x="954" y="551" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#a5f3fc">10 Apps · 7 Baselines</text>
+</svg>

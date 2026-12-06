@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 430" width="1120" height="430" role="img" aria-label="ReverseBench Empirical Results">
+  <rect width="1120" height="430" rx="14" fill="#020617"/>
+  <text x="36" y="40" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f8fafc">ReverseBench Results (10 Apps × 3 Seeds = 30 Runs/Method, Budget = 8)</text>
+  <text x="36" y="62" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#94a3b8">Generated from benchmarks/results/summary.csv · Zero policy violations across all 210 runs</text>
+
+  <!-- Left panel: Held-Out Accuracy -->
+  <rect x="36" y="84" width="510" height="314" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="56" y="112" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">Held-Out Rule Accuracy (Higher is Better)</text>
+
+  <!-- Bars: max width 260 at 1.0 -->
+  <g font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">
+    <text x="56" y="148">reversex_scare_full</text>
+    <rect x="210" y="136" width="260" height="16" rx="4" fill="#22d3ee"/>
+    <text x="478" y="148" fill="#67e8f9" font-weight="700">100.0%</text>
+
+    <text x="56" y="182">ig_no_semantic</text>
+    <rect x="210" y="170" width="260" height="16" rx="4" fill="#38bdf8"/>
+    <text x="478" y="182">100.0%</text>
+
+    <text x="56" y="216">aalpy_active</text>
+    <rect x="210" y="204" width="260" height="16" rx="4" fill="#6366f1"/>
+    <text x="478" y="216">100.0%</text>
+
+    <text x="56" y="250">bfs_exploration</text>
+    <rect x="210" y="238" width="260" height="16" rx="4" fill="#64748b"/>
+    <text x="478" y="250">100.0%</text>
+
+    <text x="56" y="284">bounded_exhaustive</text>
+    <rect x="210" y="272" width="260" height="16" rx="4" fill="#64748b"/>
+    <text x="478" y="284">100.0%</text>
+
+    <text x="56" y="318">random_exploration</text>
+    <rect x="210" y="306" width="260" height="16" rx="4" fill="#475569"/>
+    <text x="478" y="318">100.0%</text>
+
+    <text x="56" y="352">llm_only (no probes)</text>
+    <rect x="210" y="340" width="138" height="16" rx="4" fill="#f43f5e"/>
+    <text x="356" y="352" fill="#fda4af" font-weight="700">52.98%</text>
+  </g>
+
+  <!-- Right panel: Mean Interactions -->
+  <rect x="574" y="84" width="510" height="314" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="594" y="112" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700" fill="#e2e8f0">Mean Target Interactions Used (Lower is Better)</text>
+  <text x="594" y="130" font-family="ui-sans-serif, sans-serif" font-size="11" fill="#94a3b8">SCARE uses 50.4% fewer interactions than random and 98.3% fewer than AALpy L*</text>
+
+  <!-- Log-scaled visual bars for 1.9 .. 118.4 -->
+  <g font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">
+    <text x="594" y="166">ig_no_semantic</text>
+    <rect x="752" y="154" width="38" height="16" rx="4" fill="#38bdf8"/>
+    <text x="798" y="166">1.90</text>
+
+    <text x="594" y="202">reversex_scare_full</text>
+    <rect x="752" y="190" width="40" height="16" rx="4" fill="#22d3ee"/>
+    <text x="800" y="202" fill="#67e8f9" font-weight="700">2.00  (-50.4% vs random)</text>
+
+    <text x="594" y="238">random_exploration</text>
+    <rect x="752" y="226" width="80" height="16" rx="4" fill="#475569"/>
+    <text x="840" y="238">4.03</text>
+
+    <text x="594" y="274">bfs_exploration</text>
+    <rect x="752" y="262" width="90" height="16" rx="4" fill="#64748b"/>
+    <text x="850" y="274">4.50</text>
+
+    <text x="594" y="310">bounded_exhaustive</text>
+    <rect x="752" y="298" width="90" height="16" rx="4" fill="#64748b"/>
+    <text x="850" y="310">4.50</text>
+
+    <text x="594" y="346">aalpy_active (L*+RW)</text>
+    <rect x="752" y="334" width="245" height="16" rx="4" fill="#6366f1"/>
+    <text x="1005" y="346" fill="#c7d2fe">118.40</text>
+  </g>
+</svg>
