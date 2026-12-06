@@ -863,10 +863,14 @@ class ReverseXWorkflowRunner:
                         initial_observations=seed_pts,
                         probe_fn=_num_probe,
                         is_integer=is_int,
-                        total_budget=max(14, policy_eng.policy.max_experiments * 2),
+                        total_budget=max(24, policy_eng.policy.max_experiments * 3),
                     )
                     if intervals:
-                        ir.boundary_intervals = intervals
+                        ir.boundary_intervals = [
+                            iv
+                            for iv in ir.boundary_intervals
+                            if iv.target_endpoint != best.rule_target
+                        ] + list(intervals)
                     for u in bd_unknowns:
                         ir.unknowns.append(u)
                     refined_spec = bd_engine.build_rule_spec_from_intervals(
@@ -895,32 +899,45 @@ class ReverseXWorkflowRunner:
                 )
             )
 
-        # Stage 4 multi-endpoint support: infer rules & boundaries for secondary POST endpoints
+        # Stage 3/4 multi-endpoint & multivariable completion: explore uncovered POST endpoints
         if self._synthesis_hook is None and state["target_url"].startswith(("http://", "https://")):
+            from core.learning.multivariate_inference import MultivariateInferenceEngine
+            from core.learning.state_explorer import StateTransitionExplorer
+
             net_report_cur = NetworkIntelligenceReport.model_validate(
                 state.get("network_report") or {}
             )
+            disc_cur = DiscoveryResult.model_validate(
+                state.get("discovery_result")
+                or {"target_url": state["target_url"], "strategy": "priority"}
+            )
+            ui_tokens = [
+                tok
+                for p in disc_cur.pages
+                for txt in (p.title, p.text_excerpt, *[c.text for c in p.controls])
+                for tok in str(txt).replace(",", " ").split()
+                if len(tok) >= 2 and tok.islower()
+            ]
             policy_eng = self._get_policy(state)
+            functional_prefixes = (
+                "threshold_discount(",
+                "tiered_discount(",
+                "percentage_discount(",
+                "inventory_cap(",
+                "state_guard(",
+                "flat_fee(",
+                "multivariate_rule(",
+                "constraint_guard(",
+            )
             already_targeted = {
                 r.target_endpoint
                 for r in ir.rules
-                if r.target_endpoint
-                and r.predicate_expr.startswith(
-                    (
-                        "threshold_discount(",
-                        "tiered_discount(",
-                        "percentage_discount(",
-                        "inventory_cap(",
-                        "state_guard(",
-                        "flat_fee(",
-                    )
-                )
+                if r.target_endpoint and r.predicate_expr.startswith(functional_prefixes)
             }
             for ep in net_report_cur.endpoints:
                 sig2 = f"{ep.method} {ep.path_template}"
                 if (
                     ep.method != "POST"
-                    or sig2 in already_targeted
                     or "{id}" in ep.path_template
                     or not ep.path_template.startswith("/")
                 ):
@@ -953,21 +970,84 @@ class ReverseXWorkflowRunner:
                     except Exception as exc:
                         return {"error": str(exc), "status_code": 500}, 500
 
-                # Case A: Numeric discount or integer quantity endpoint
+                # Stage 3: Complete multi-source state transition exploration
+                if "current_state" in sample_req:
+                    st_obs: list[dict[str, Any]] = [
+                        {
+                            "inputs": ev.request_body,
+                            "output": ev.response_body or {},
+                            "status_code": ev.status_code,
+                        }
+                        for ev in ep_events
+                    ]
+                    for item in state.get("experiment_history", []):
+                        ed = item.get("experiment", {})
+                        if ed.get("target_endpoint_or_control") == sig2 and isinstance(
+                            ed.get("inputs"), dict
+                        ):
+                            od = item.get("observed_output", {})
+                            st_obs.append(
+                                {
+                                    "inputs": ed["inputs"],
+                                    "output": od if isinstance(od, dict) else {},
+                                    "status_code": int(
+                                        od.get("status_code", item.get("status_code", 200))
+                                        if isinstance(od, dict)
+                                        else item.get("status_code", 200)
+                                    ),
+                                }
+                            )
+                    st_exp = StateTransitionExplorer()
+                    st_res = await st_exp.explore_endpoint(
+                        endpoint=sig2,
+                        base_payload=sample_req,
+                        initial_observations=st_obs,
+                        probe_fn=_probe_sec,
+                        ui_texts=[p.title for p in disc_cur.pages],
+                        max_probes=22,
+                    )
+                    if st_res.rule_spec is not None:
+                        from core.domain.behavior import IRRule
+
+                        ir.rules = [r for r in ir.rules if r.target_endpoint != sig2]
+                        ir.rules.append(
+                            IRRule(
+                                name=f"State guard ({st_res.allowed_from} -> {st_res.next_state})",
+                                category="state_guard",
+                                description=(
+                                    f"State coverage {len(st_res.cells)} candidates; "
+                                    f"complete_coverage={st_res.complete_coverage}"
+                                ),
+                                predicate_expr=(
+                                    f"{st_res.rule_spec.rule_kind}({st_res.rule_spec.params})"
+                                ),
+                                target_endpoint=sig2,
+                                epistemic_status=EpistemicStatus.INFERRED,
+                                confidence_basis=f"state_coverage={st_res.coverage_ratio:.2f}",
+                            )
+                        )
+                    ir.unknowns.extend(st_res.unknowns)
+                    already_targeted.add(sig2)
+                    continue
+
+                if sig2 in already_targeted:
+                    continue
+
+                # Case A: Numeric discount or integer two-sided quantity endpoint
                 is_disc = any(k in sample_req for k in ("subtotal", "amount")) and any(
                     isinstance(ev.response_body, dict) and "discount" in ev.response_body
                     for ev in ep_events
                 )
-                is_qty_cap = "qty" in sample_req and not is_disc
+                is_qty_cap = ("qty" in sample_req or "quantity" in sample_req) and not is_disc
                 if is_disc or is_qty_cap:
                     ax = (
-                        "qty"
-                        if is_qty_cap
-                        else ("subtotal" if "subtotal" in sample_req else "amount")
+                        ("subtotal" if "subtotal" in sample_req else "amount")
+                        if is_disc
+                        else ("qty" if "qty" in sample_req else "quantity")
                     )
                     base_in = {k: v for k, v in sample_req.items() if k != ax}
                     sec_obs: list[tuple[float, dict[str, Any], int]] = []
-                    spans = (1, 5, 10, 20) if is_qty_cap else (10.0, 60.0, 150.0, 250.0)
+                    spans = (1, 3, 5, 10, 20) if is_qty_cap else (10.0, 60.0, 150.0, 250.0)
                     for v in spans:
                         out_s, st_s = await _probe_sec({**base_in, ax: v})
                         if st_s != 422:
@@ -992,7 +1072,7 @@ class ReverseXWorkflowRunner:
                             initial_observations=sec_obs,
                             probe_fn=_sec_num,
                             is_integer=is_qty_cap,
-                            total_budget=14,
+                            total_budget=28,
                         )
                         ir.boundary_intervals.extend(ivs)
                         ir.unknowns.extend(bunks)
@@ -1015,49 +1095,75 @@ class ReverseXWorkflowRunner:
                                     confidence_basis=f"boundary_intervals={len(ivs)}",
                                 )
                             )
+                            already_targeted.add(sig2)
+                            continue
 
-                # Case B: Workflow state transition endpoint
-                elif "current_state" in sample_req:
-                    from core.hypotheses.inducer import induce_hypotheses_from_observations
-
-                    st_obs: list[dict[str, Any]] = []
-                    for ev in ep_events:
-                        st_obs.append(
-                            {
-                                "inputs": ev.request_body,
-                                "output": ev.response_body or {},
-                                "status_code": ev.status_code,
-                            }
+                # Case C (Stage 4): Multivariate inference for non-CRUD multi-field routes
+                has_crud_id = any(
+                    isinstance(ev.response_body, dict) and "id" in ev.response_body
+                    for ev in ep_events
+                )
+                has_decision_fields = any(
+                    isinstance(ev.response_body, dict)
+                    and any(
+                        fk in ev.response_body
+                        for fk in (
+                            "discount",
+                            "surcharge",
+                            "fee",
+                            "eligible",
+                            "accepted",
+                            "next_state",
+                            "rate",
+                            "tax",
+                            "penalty",
                         )
-                    for st_cand in ("DRAFT", "QUEUED", "TODO", "VERIFIED", "IN_PROGRESS", "DONE"):
-                        out_c, st_c = await _probe_sec({**sample_req, "current_state": st_cand})
-                        st_obs.append(
-                            {
-                                "inputs": {**sample_req, "current_state": st_cand},
-                                "output": out_c,
-                                "status_code": st_c,
-                            }
-                        )
-                    st_hyps = induce_hypotheses_from_observations(
-                        rule_target=sig2, observations=st_obs
                     )
-                    if st_hyps:
+                    for ev in ep_events
+                )
+                is_pure_crud = (
+                    has_crud_id
+                    and not has_decision_fields
+                    and all(ev.status_code < 400 for ev in ep_events)
+                )
+                if len(sample_req) >= 2 and not is_pure_crud:
+                    mv_obs: list[dict[str, Any]] = [
+                        {
+                            "inputs": ev.request_body,
+                            "output": ev.response_body or {},
+                            "status_code": ev.status_code,
+                        }
+                        for ev in ep_events
+                    ]
+                    mv_engine = MultivariateInferenceEngine()
+                    mv_res = await mv_engine.discover(
+                        endpoint=sig2,
+                        initial_observations=mv_obs,
+                        probe_fn=_probe_sec,
+                        ui_tokens=ui_tokens,
+                        budget=56 if len(sample_req) >= 3 else 40,
+                    )
+                    if mv_res.rule_spec is not None and mv_res.is_supported:
                         from core.domain.behavior import IRRule
 
                         ir.rules = [r for r in ir.rules if r.target_endpoint != sig2]
                         ir.rules.append(
                             IRRule(
-                                name=st_hyps[0].name,
-                                category="state_guard",
-                                description=st_hyps[0].description,
-                                predicate_expr=(
-                                    f"{st_hyps[0].rule_spec.rule_kind}({st_hyps[0].rule_spec.params})"
+                                name=f"Multivariate {sig2}",
+                                category="business_logic",
+                                description=(
+                                    f"Features {mv_res.active_features} "
+                                    f"({mv_res.explained_ratio:.0%} fit, "
+                                    f"{mv_res.probes_used} probes)"
                                 ),
+                                predicate_expr=f"{mv_res.rule_spec.rule_kind}({mv_res.rule_spec.params})",
                                 target_endpoint=sig2,
                                 epistemic_status=EpistemicStatus.INFERRED,
-                                confidence_basis="multi_endpoint_state_probe",
+                                confidence_basis=f"multivariate_fit={mv_res.explained_ratio:.3f}",
                             )
                         )
+                    else:
+                        ir.unknowns.extend(mv_res.unknowns)
         if self._synthesis_hook is not None:
             artifacts = await self._synthesis_hook(ir, dict(state))
         else:
@@ -1142,7 +1248,10 @@ class ReverseXWorkflowRunner:
                             {},
                         )
                         b_inputs = BoundaryDiscoveryEngine.generate_boundary_verification_inputs(
-                            [iv], is_integer=(iv.boundary_kind == "cap")
+                            [iv],
+                            is_integer=(
+                                iv.boundary_kind == "cap" or iv.resolution_tolerance >= 1.0
+                            ),
                         )
                         for b_pay in b_inputs:
                             steps.append(
@@ -1207,12 +1316,58 @@ class ReverseXWorkflowRunner:
             }
 
         cxs = [CounterexampleRecord.model_validate(c) for c in state.get("counterexamples", [])]
+        net_cur = NetworkIntelligenceReport.model_validate(state.get("network_report") or {})
         by_ep: dict[str, list[CounterexampleRecord]] = {}
         for cx in cxs:
             by_ep.setdefault(f"{cx.method} {cx.path}", []).append(cx)
         any_repaired = False
         for ep_key, ep_cxs in by_ep.items():
-            match = _synthesize_rule_from_counterexamples(ep_cxs)
+            # Merge prior history & traffic with counterexamples so repair stays monotonic
+            merged_cxs = list(ep_cxs)
+            for ev in net_cur.events:
+                if f"{ev.method} {ev.normalized_path}" == ep_key and isinstance(
+                    ev.request_body, dict
+                ):
+                    merged_cxs.append(
+                        CounterexampleRecord(
+                            trace_id="history",
+                            step_index=0,
+                            method=ev.method,
+                            path=ev.normalized_path,
+                            input_payload=ev.request_body,
+                            original_status=ev.status_code,
+                            original_body=ev.response_body,
+                            reconstructed_status=ev.status_code,
+                            reconstructed_body=ev.response_body,
+                            mismatch_reason="history_baseline",
+                        )
+                    )
+            for item in state.get("experiment_history", []):
+                ed = item.get("experiment", {})
+                if ed.get("target_endpoint_or_control") == ep_key and isinstance(
+                    ed.get("inputs"), dict
+                ):
+                    od = item.get("observed_output", {})
+                    st_o = int(
+                        od.get("status_code", item.get("status_code", 200))
+                        if isinstance(od, dict)
+                        else item.get("status_code", 200)
+                    )
+                    merged_cxs.append(
+                        CounterexampleRecord(
+                            trace_id="history",
+                            step_index=0,
+                            method=str(ed.get("method", "POST")),
+                            path=ep_key.split(" ", 1)[-1],
+                            input_payload=ed["inputs"],
+                            original_status=st_o,
+                            original_body=od,
+                            reconstructed_status=st_o,
+                            reconstructed_body=od,
+                            mismatch_reason="history_baseline",
+                        )
+                    )
+            match = _synthesize_rule_from_counterexamples(merged_cxs)
             if match is not None:
                 from core.domain.behavior import IRRule
 
@@ -1224,7 +1379,7 @@ class ReverseXWorkflowRunner:
                         name=name,
                         category="business_logic",
                         description=f"Repaired from {len(ep_cxs)} differential counterexample(s)",
-                        predicate_expr=f"{spec.rule_kind}({spec.params})",
+                        predicate_expr=spec.expression or f"{spec.rule_kind}({spec.params})",
                         target_endpoint=ep_key,
                         epistemic_status=EpistemicStatus.INFERRED,
                         confidence_basis=f"repaired_on_{len(ep_cxs)}_counterexamples",

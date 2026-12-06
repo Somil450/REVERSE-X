@@ -1,7 +1,7 @@
 """Autonomous FastAPI backend synthesizer from Behavioral IR and SCARE rules."""
 
+import ast
 import json
-import re
 from pathlib import Path
 from typing import Any
 
@@ -27,78 +27,214 @@ def _py_type(json_type: Any) -> str:
     }.get(str(json_type), "Any")
 
 
-def _extract_rule_code(rule: IRRule) -> str | None:
-    """Translate structured SCARE rule predicates into deterministic Python service logic."""
-    expr = rule.predicate_expr
-    if expr.startswith("percentage_discount("):
-        m = re.search(r"'rate':\s*([0-9.]+)", expr)
-        rate = float(m.group(1)) if m else 0.1
-        return (
-            f"    subtotal = float(payload.get('subtotal', payload.get('amount', 0.0)))\n"
-            f"    discount = round(subtotal * {rate}, 2)\n"
-            f"    return {{'discount': discount, 'total': round(subtotal - discount, 2), 'eligible': True}}"
+def _parse_rule_params(expr: str) -> tuple[str, dict[str, Any]]:
+    """Safely parse `rule_kind({params_dict})` expressions via `ast.literal_eval`."""
+    idx = expr.find("(")
+    if idx > 0 and expr.endswith(")"):
+        kind = expr[:idx].strip()
+        inner = expr[idx + 1 : -1].strip()
+        try:
+            parsed = ast.literal_eval(inner)
+            if isinstance(parsed, dict):
+                return kind, parsed
+        except (ValueError, SyntaxError):
+            pass
+    return "", {}
+
+
+def _extract_rule_code(rule: IRRule) -> tuple[str | None, bool]:
+    """Translate structured SCARE rule predicates into `(python_body, is_guard_only)`."""
+    expr = rule.predicate_expr.strip()
+    kind, p = _parse_rule_params(expr)
+
+    if kind == "percentage_discount":
+        rate = float(p.get("rate", 0.1))
+        rnd = str(p.get("rounding", "round_half_even"))
+        prec = int(p.get("precision", 2))
+        body = (
+            f"    subtotal_d = _rx_dec(payload.get('subtotal', payload.get('amount', 0.0)))\n"
+            f"    discount = _rx_round(subtotal_d * _rx_dec({rate!r}), {rnd!r}, {prec})\n"
+            f"    total = _rx_round(max(_rx_dec(0), subtotal_d - _rx_dec(discount)), 'round_half_even', {prec})\n"
+            f"    return {{'discount': discount, 'total': total, 'eligible': True}}"
         )
-    if expr.startswith("threshold_discount("):
-        m_min = re.search(r"'min_spend':\s*([0-9.]+)", expr)
-        m_amt = re.search(r"'discount_amount':\s*([0-9.]+)", expr)
-        m_rate = re.search(r"'rate':\s*([0-9.]+)", expr)
-        m_inc = re.search(r"'inclusive':\s*(True|False)", expr)
-        m_rnd = re.search(r"'rounding':\s*'([^']+)'", expr)
-        min_s = float(m_min.group(1)) if m_min else 100.0
-        amt = float(m_amt.group(1)) if m_amt else 0.0
-        rate = float(m_rate.group(1)) if m_rate else 0.0
-        cmp_op = ">" if (m_inc and m_inc.group(1) == "False") else ">="
-        floor_expr = (
-            "int((raw_d) * 100) / 100.0"
-            if (m_rnd and m_rnd.group(1) == "floor_2dp")
-            else "round(raw_d, 2)"
-        )
-        return (
+        return body, False
+
+    if kind == "threshold_discount":
+        min_s = float(p.get("min_spend", 100.0))
+        amt = float(p.get("discount_amount", 0.0))
+        rate = float(p.get("rate", 0.0))
+        cmp_op = ">" if p.get("inclusive", True) is False else ">="
+        rnd = str(p.get("rounding", "round_half_even"))
+        prec = int(p.get("precision", 2))
+        body = (
             f"    subtotal = float(payload.get('subtotal', payload.get('amount', 0.0)))\n"
+            f"    subtotal_d = _rx_dec(payload.get('subtotal', payload.get('amount', 0.0)))\n"
             f"    eligible = subtotal {cmp_op} {min_s}\n"
-            f"    raw_d = {amt} if {amt} > 0 else subtotal * {rate}\n"
-            f"    discount = {floor_expr} if eligible else 0.0\n"
-            f"    return {{'discount': discount, 'total': round(max(0.0, subtotal - discount), 2), 'eligible': eligible}}"
+            f"    raw_d = _rx_dec({amt!r}) if {amt} > 0 else subtotal_d * _rx_dec({rate!r})\n"
+            f"    discount = _rx_round(raw_d, {rnd!r}, {prec}) if eligible else 0.0\n"
+            f"    total = _rx_round(max(_rx_dec(0), subtotal_d - _rx_dec(discount)), 'round_half_even', {prec})\n"
+            f"    return {{'discount': discount, 'total': total, 'eligible': eligible}}"
         )
-    if expr.startswith("tiered_discount("):
-        m_tiers = re.search(r"'tiers':\s*(\[[^\]]+\])", expr)
-        tiers_literal = m_tiers.group(1) if m_tiers else "[{'min_spend': 50.0, 'rate': 0.05}]"
-        return (
+        return body, False
+
+    if kind == "tiered_discount":
+        tiers = list(p.get("tiers", [{"min_spend": 50.0, "rate": 0.05}]))
+        rnd = str(p.get("rounding", "round_half_even"))
+        prec = int(p.get("precision", 2))
+        inc_default = bool(p.get("inclusive", True))
+        body = (
             f"    subtotal = float(payload.get('subtotal', payload.get('amount', 0.0)))\n"
-            f"    tiers = sorted({tiers_literal}, key=lambda t: float(t['min_spend']), reverse=True)\n"
-            f"    rate = next((float(t['rate']) for t in tiers if subtotal >= float(t['min_spend'])), 0.0)\n"
-            f"    discount = round(subtotal * rate, 2)\n"
-            f"    return {{'discount': discount, 'total': round(subtotal - discount, 2), 'eligible': rate > 0}}"
+            f"    subtotal_d = _rx_dec(payload.get('subtotal', payload.get('amount', 0.0)))\n"
+            f"    tiers = sorted({tiers!r}, key=lambda t: float(t['min_spend']), reverse=True)\n"
+            f"    rate = 0.0\n"
+            f"    for t in tiers:\n"
+            f"        t_inc = bool(t.get('inclusive', {inc_default!r}))\n"
+            f"        if (subtotal >= float(t['min_spend'])) if t_inc else (subtotal > float(t['min_spend'])):\n"
+            f"            rate = float(t['rate'])\n"
+            f"            break\n"
+            f"    discount = _rx_round(subtotal_d * _rx_dec(rate), {rnd!r}, {prec})\n"
+            f"    total = _rx_round(max(_rx_dec(0), subtotal_d - _rx_dec(discount)), 'round_half_even', {prec})\n"
+            f"    return {{'discount': discount, 'total': total, 'eligible': rate > 0}}"
         )
-    if expr.startswith("inventory_cap("):
-        m_min = re.search(r"'min_stock':\s*(\d+)", expr)
-        m_cap = re.search(r"'max_stock':\s*(\d+)", expr)
-        min_s = int(m_min.group(1)) if m_min else 1
-        cap = int(m_cap.group(1)) if m_cap else 10
-        return (
-            f"    qty = int(payload.get('qty', payload.get('quantity', 1)))\n"
-            f"    if qty < {min_s} or qty > {cap}:\n"
-            f"        raise HTTPException(status_code=409, detail='Requested quantity outside learned range [{min_s}, {cap}]')"
+        return body, False
+
+    if kind == "inventory_cap":
+        if "intervals" in p and isinstance(p["intervals"], list):
+            ivs = p["intervals"]
+            body = (
+                f"    qty = float(payload.get('qty', payload.get('quantity', 1)))\n"
+                f"    valid = any(\n"
+                f"        (qty >= float(iv[0]) if iv[2] else qty > float(iv[0]))\n"
+                f"        and (qty <= float(iv[1]) if iv[3] else qty < float(iv[1]))\n"
+                f"        for iv in {ivs!r}\n"
+                f"    )\n"
+                f"    if not valid:\n"
+                f"        raise HTTPException(status_code=409, detail='Quantity outside valid disjoint intervals')"
+            )
+            return body, True
+        min_s = float(p.get("min_stock", 1))
+        cap = float(p.get("max_stock", 10))
+        inc_min = bool(p.get("inclusive_min", True))
+        inc_max = bool(p.get("inclusive", True))
+        op_lo = ">=" if inc_min else ">"
+        op_hi = "<=" if inc_max else "<"
+        min_val = int(min_s) if min_s.is_integer() else min_s
+        max_val = int(cap) if cap.is_integer() else cap
+        body = (
+            f"    qty = float(payload.get('qty', payload.get('quantity', 1)))\n"
+            f"    if not (qty {op_lo} {min_val} and qty {op_hi} {max_val}):\n"
+            f"        raise HTTPException(status_code=409, detail='Requested quantity outside learned range')"
         )
-    if expr.startswith("flat_fee("):
-        m_fee = re.search(r"'fee':\s*([0-9.]+)", expr)
-        fee = float(m_fee.group(1)) if m_fee else 0.0
-        return (
-            f"    base = float(payload.get('subtotal', payload.get('amount', 0.0)))\n"
-            f"    return {{'fee': {fee}, 'total': round(base + {fee}, 2)}}"
+        return body, True
+
+    if kind == "flat_fee":
+        fee = float(p.get("fee", 0.0))
+        rnd = str(p.get("rounding", "round_half_even"))
+        prec = int(p.get("precision", 2))
+        body = (
+            f"    base_d = _rx_dec(payload.get('subtotal', payload.get('amount', 0.0)))\n"
+            f"    fee_d = _rx_dec({fee!r})\n"
+            f"    return {{'fee': _rx_round(fee_d, {rnd!r}, {prec}), 'total': _rx_round(base_d + fee_d, {rnd!r}, {prec})}}"
         )
-    if expr.startswith("state_guard("):
-        m_allowed = re.search(r"'allowed_from':\s*(\[[^\]]*\])", expr)
-        m_next = re.search(r"'next_state':\s*'([^']*)'", expr)
-        allowed_lit = m_allowed.group(1) if m_allowed else "[]"
-        next_st = m_next.group(1) if m_next else "ACTIVE"
-        return (
+        return body, False
+
+    if kind == "state_guard":
+        allowed_lit = [str(s) for s in p.get("allowed_from", [])]
+        next_st = str(p.get("next_state", "ACTIVE"))
+        body = (
             f"    cur = str(payload.get('current_state', ''))\n"
-            f"    if cur not in {allowed_lit}:\n"
+            f"    if cur not in {allowed_lit!r}:\n"
             f"        raise HTTPException(status_code=409, detail=f'State transition rejected from {{cur}}')\n"
-            f"    return {{'accepted': True, 'next_state': '{next_st}', 'status_code': 200}}"
+            f"    return {{'accepted': True, 'next_state': {next_st!r}, 'status_code': 200}}"
         )
-    return None
+        return body, False
+
+    if kind == "multivariate_rule":
+        rnd = str(p.get("rounding", "round_half_even"))
+        prec = int(p.get("precision", 2))
+        lines = [
+            "    env = dict(payload)",
+            "    subtotal_d = _rx_dec(payload.get('subtotal', payload.get('amount', 0.0)))",
+        ]
+        branches = p.get("branches")
+        if isinstance(branches, list) and branches:
+            is_guard = all(int(b.get("status_code", 200)) >= 400 for b in branches[:1]) and any(
+                b.get("accepted") is True for b in branches
+            )
+            for idx_b, br in enumerate(branches):
+                cond = str(br.get("condition", "True"))
+                kw = "if" if idx_b == 0 else "elif"
+                lines.append(f"    {kw} _rx_eval({cond!r}, env):")
+                if int(br.get("status_code", 200)) >= 400:
+                    lines.append(
+                        f"        raise HTTPException(status_code={int(br['status_code'])}, detail='Constraint rejected')"
+                    )
+                elif "result_expr" in br:
+                    lines.append(f"        res = _rx_eval({str(br['result_expr'])!r}, env)")
+                    lines.append("        return res if isinstance(res, dict) else {'result': res}")
+                elif "output" in br and isinstance(br["output"], dict):
+                    lines.append(f"        return {dict(br['output'])!r}")
+                else:
+                    r_val = float(br.get("rate", 0.0))
+                    a_val = float(br.get("discount_amount", 0.0))
+                    lines.append(
+                        f"        raw_d = _rx_dec({a_val!r}) if {a_val} > 0 else subtotal_d * _rx_dec({r_val!r})"
+                    )
+                    lines.append(f"        disc = _rx_round(raw_d, {rnd!r}, {prec})")
+                    lines.append(
+                        f"        tot = _rx_round(max(_rx_dec(0), subtotal_d - _rx_dec(disc)), 'round_half_even', {prec})"
+                    )
+                    if "eligible" in br:
+                        lines.append(
+                            f"        return {{'discount': disc, 'total': tot, 'eligible': {bool(br['eligible'])!r}}}"
+                        )
+                    else:
+                        lines.append(
+                            "        return {'discount': disc, 'total': tot, 'eligible': disc > 0}"
+                        )
+            lines.append(
+                "    return {'discount': 0.0, 'total': _rx_round(subtotal_d, 'round_half_even', 2), 'eligible': False}"
+            )
+            return "\n".join(lines), bool(is_guard)
+
+        cond_expr = str(p.get("condition", "False"))
+        if p.get("effect_kind") == "guard":
+            body = (
+                f"    if not _rx_eval({cond_expr!r}, dict(payload)):\n"
+                f"        raise HTTPException(status_code=409, detail='Multivariate constraint rejected')"
+            )
+            return body, True
+        r_val = float(p.get("rate", 0.0))
+        a_val = float(p.get("discount_amount", 0.0))
+        er_val = float(p.get("else_rate", 0.0))
+        ea_val = float(p.get("else_discount_amount", 0.0))
+        body = (
+            f"    subtotal_d = _rx_dec(payload.get('subtotal', payload.get('amount', 0.0)))\n"
+            f"    if _rx_eval({cond_expr!r}, dict(payload)):\n"
+            f"        raw_d = _rx_dec({a_val!r}) if {a_val} > 0 else subtotal_d * _rx_dec({r_val!r})\n"
+            f"        disc = _rx_round(raw_d, {rnd!r}, {prec})\n"
+            f"        tot = _rx_round(max(_rx_dec(0), subtotal_d - _rx_dec(disc)), 'round_half_even', {prec})\n"
+            f"        return {{'discount': disc, 'total': tot, 'eligible': True}}\n"
+            f"    raw_e = _rx_dec({ea_val!r}) if {ea_val} > 0 else subtotal_d * _rx_dec({er_val!r})\n"
+            f"    disc_e = _rx_round(raw_e, {rnd!r}, {prec})\n"
+            f"    tot_e = _rx_round(max(_rx_dec(0), subtotal_d - _rx_dec(disc_e)), 'round_half_even', {prec})\n"
+            f"    return {{'discount': disc_e, 'total': tot_e, 'eligible': disc_e > 0}}"
+        )
+        return body, False
+
+    if kind == "constraint_guard" or (
+        rule.category == "validation"
+        and (" and " in expr or " or " in expr or ">=" in expr or "<=" in expr)
+    ):
+        guard_expr = str(p.get("expression", expr))
+        if guard_expr and "in payload" not in guard_expr:
+            body = (
+                f"    if not _rx_eval({guard_expr!r}, dict(payload)):\n"
+                f"        raise HTTPException(status_code=409, detail='Constraint validation rejected')"
+            )
+            return body, True
+
+    return None, False
 
 
 class FastAPIBackendGenerator:
@@ -158,10 +294,55 @@ class FastAPIBackendGenerator:
         service_lines = [
             '"""Synthesized domain service logic backed by evidence-linked Behavioral IR."""',
             "",
+            "import ast",
+            "import operator",
+            "from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, ROUND_HALF_EVEN, ROUND_HALF_UP, Decimal",
             "from typing import Any",
             "from fastapi import HTTPException",
             "from sqlalchemy.orm import Session",
             "import models",
+            "",
+            "_RX_DEC_MODES = {",
+            "    'round_2dp': ROUND_HALF_EVEN, 'half_even': ROUND_HALF_EVEN, 'round_half_even': ROUND_HALF_EVEN,",
+            "    'half_up': ROUND_HALF_UP, 'round_half_up': ROUND_HALF_UP, 'half_up_2dp': ROUND_HALF_UP,",
+            "    'floor': ROUND_FLOOR, 'floor_2dp': ROUND_FLOOR,",
+            "    'ceil': ROUND_CEILING, 'ceiling': ROUND_CEILING, 'ceil_2dp': ROUND_CEILING,",
+            "    'truncate': ROUND_DOWN, 'truncate_2dp': ROUND_DOWN,",
+            "}",
+            "",
+            "def _rx_dec(val: Any) -> Decimal:",
+            "    return val if isinstance(val, Decimal) else Decimal(str(val))",
+            "",
+            "def _rx_round(val: Any, mode: str = 'round_half_even', precision: int = 2) -> float:",
+            "    q = Decimal('1') if precision <= 0 else Decimal(f'1e-{precision}')",
+            "    rm = _RX_DEC_MODES.get(str(mode).lower(), ROUND_HALF_EVEN)",
+            "    return float(_rx_dec(val).quantize(q, rounding=rm))",
+            "",
+            "def _rx_eval(expr: str, env: dict[str, Any]) -> Any:",
+            "    bops = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul, ast.Div: operator.truediv, ast.FloorDiv: operator.floordiv, ast.Mod: operator.mod}",
+            "    cops = {ast.Eq: operator.eq, ast.NotEq: operator.ne, ast.Lt: operator.lt, ast.LtE: operator.le, ast.Gt: operator.gt, ast.GtE: operator.ge, ast.In: lambda a, b: a in b, ast.NotIn: lambda a, b: a not in b}",
+            "    fns = {'min': min, 'max': max, 'round': round, 'abs': abs, 'int': int, 'float': float}",
+            "    def _ev(n: ast.AST) -> Any:",
+            "        if isinstance(n, ast.Expression): return _ev(n.body)",
+            "        if isinstance(n, ast.Constant): return n.value",
+            "        if isinstance(n, ast.Name): return {'True': True, 'False': False, 'None': None}[n.id] if n.id in {'True', 'False', 'None'} else env.get(n.id)",
+            "        if isinstance(n, ast.UnaryOp):",
+            "            v = _ev(n.operand)",
+            "            return (not v) if isinstance(n.op, ast.Not) else (-v if isinstance(n.op, ast.USub) else +v)",
+            "        if isinstance(n, ast.BinOp) and type(n.op) in bops: return bops[type(n.op)](_ev(n.left), _ev(n.right))",
+            "        if isinstance(n, ast.BoolOp): return all(_ev(x) for x in n.values) if isinstance(n.op, ast.And) else any(_ev(x) for x in n.values)",
+            "        if isinstance(n, ast.Compare):",
+            "            l = _ev(n.left)",
+            "            for op, c in zip(n.ops, n.comparators):",
+            "                r = _ev(c)",
+            "                if not cops[type(op)](l, r): return False",
+            "                l = r",
+            "            return True",
+            "        if isinstance(n, (ast.List, ast.Tuple)): return [_ev(e) for e in n.elts]",
+            "        if isinstance(n, ast.Dict): return {_ev(k): _ev(v) for k, v in zip(n.keys, n.values) if k is not None}",
+            "        if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in fns: return fns[n.func.id](*(_ev(a) for a in n.args))",
+            "        raise ValueError(type(n).__name__)",
+            "    return _ev(ast.parse(expr, mode='eval'))",
             "",
         ]
 
@@ -209,9 +390,8 @@ class FastAPIBackendGenerator:
             custom_body = None
             is_guard_only = False
             for r in ep_rules:
-                custom_body = _extract_rule_code(r)
+                custom_body, is_guard_only = _extract_rule_code(r)
                 if custom_body:
-                    is_guard_only = r.predicate_expr.startswith("inventory_cap(")
                     break
 
             if custom_body and not is_guard_only:

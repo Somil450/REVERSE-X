@@ -37,3 +37,12 @@ The 6 held-out evaluation applications (`room_reserve`, `sub_cycle`, `ledger_sim
 | **`dev`** | 8 | `cart_core`, `discount_lab`, `stock_vault`, `task_flow`, `shipping_calc`, `promo_stack`, `sqlite_ledger`, `order_pipeline` | Pricing thresholds/tiers/surcharges, integer caps, state machines, role RBAC constraints, **persistent SQLite ledger**, **multi-endpoint relational pipeline** |
 | **`val`** | 6 | `park_meter`, `book_shelf`, `quiz_engine`, `event_queue`, `tenant_rbac`, `session_lock` | Capacities, fixed rewards, **asynchronous `asyncio.Queue` job execution**, **RBAC spending tiers**, **concurrent optimistic session locks** |
 | **`eval`** | 6 | `room_reserve`, `sub_cycle`, `ledger_sim`, `invoice_db`, `webhook_relay`, `vault_concurrent` | Unseen rates/thresholds/caps (`14% >= 75`, cap `12`), **SQLite FK relational payments**, **async webhook dispatch**, **concurrent vault session contention** |
+
+---
+
+## 5. REVERSE-X v1.1 Comparative Evaluation Protocol (`Stage 6`)
+
+Implemented in [`scripts/run_stage6_v11_benchmark.py`](file:///c:/Users/anand/REVERSE-X/scripts/run_stage6_v11_benchmark.py) ([`benchmarks/results/stage6_v11_eval.json`](file:///c:/Users/anand/REVERSE-X/benchmarks/results/stage6_v11_eval.json)) to evaluate **36 unseen behavioral targets** across a strict development / locked-evaluation split with zero tuning on locked `final_eval`:
+- **`dev` Split (`12` targets × `3` seeds = `36` runs/method):** Covers thresholds, integer intervals, rounding modes, multi-source state transitions, multivariate predicates, and an opaque unreachable target (`dev_unsup_hash`).
+- **`locked_final_eval` Split (`24` unseen targets × `3` seeds = `72` runs/method):** Strictly held-out targets spanning inclusive/exclusive floats, piecewise tiers, two-sided/disjoint integer bounds, `round_half_even` / `round_half_up` / `floor` / `ceiling` / `truncate` rounding, multi-source & guarded state transitions, coupled multivariate parity/zone/threshold rules, and 2 unsupported opaque hashes (`eval_unsup_1`, `eval_unsup_2`).
+- **Methods & Ablations Evaluated Under Equal `B = 10` Budget:** `seed_only`, `random_exploration`, `aalpy_active`, `uncertainty_al`, `pure_ig`, `scare_v1`, `scare_v2`, **`scare_v3`**, `ablation_v3_no_ig_fallback`, and `ablation_v3_no_boundary`, reporting mean held-out accuracy (`± 95% CI`), boundary MAE, rounding/state/multivariate accuracy, active interactions, total requests, effective cost, full-reconstruction rate, unsupported-behavior detection rate, and paired win/tie/loss confidence intervals.

@@ -4,6 +4,7 @@ from typing import Any
 
 from core.domain.scare import ExecutableRuleSpec, Hypothesis
 from core.hypotheses.executable import canonical_outcome_key, predict_rule_output
+from core.learning.arithmetic_inference import ArithmeticInferenceEngine
 
 
 def induce_hypotheses_from_observations(
@@ -112,11 +113,24 @@ def induce_hypotheses_from_observations(
                     ),
                 )
 
+        # Generalized Decimal rounding inference over observed proportional points
+        arith = ArithmeticInferenceEngine()
+        best_rnd = "round_half_even"
+        best_prec = 2
+        if nonzero_pts:
+            r_obs = [(x, round(d / x, 4), d) for x, d in nonzero_pts if x > 0]
+            ares = arith.evaluate_observations(rate_observations=r_obs)
+            best_rnd = ares.inferred_mode
+            best_prec = ares.inferred_precision
+
         for rate in observed_rates:
             _add(
                 f"Induced flat rate {rate * 100:.2f}%",
-                f"Percentage discount at observed rate {rate:.4f}",
-                ExecutableRuleSpec(rule_kind="percentage_discount", params={"rate": rate}),
+                f"Percentage discount at observed rate {rate:.4f} ({best_rnd})",
+                ExecutableRuleSpec(
+                    rule_kind="percentage_discount",
+                    params={"rate": rate, "rounding": best_rnd, "precision": best_prec},
+                ),
             )
 
         # Threshold discount hypotheses spanning the gap between max zero_pt and min nonzero_pt
@@ -138,7 +152,12 @@ def induce_hypotheses_from_observations(
                         f"Applies {rate:.4f} discount when subtotal >= {thr}",
                         ExecutableRuleSpec(
                             rule_kind="threshold_discount",
-                            params={"min_spend": thr, "rate": rate},
+                            params={
+                                "min_spend": thr,
+                                "rate": rate,
+                                "rounding": best_rnd,
+                                "precision": best_prec,
+                            },
                         ),
                     )
                 if len(fixed_amts) == 1:
@@ -163,7 +182,10 @@ def induce_hypotheses_from_observations(
             _add(
                 f"Induced {len(tiers)}-tier discount",
                 f"Piecewise tiered pricing {tiers}",
-                ExecutableRuleSpec(rule_kind="tiered_discount", params={"tiers": tiers}),
+                ExecutableRuleSpec(
+                    rule_kind="tiered_discount",
+                    params={"tiers": tiers, "rounding": best_rnd, "precision": best_prec},
+                ),
             )
 
         # Exploratory upper-tier candidate above max observed subtotal so SCARE probes upper range
@@ -180,12 +202,14 @@ def induce_hypotheses_from_observations(
                         "tiers": [
                             {"min_spend": round(min_pos_x, 2), "rate": top_rate},
                             {"min_spend": upper_thr, "rate": round(min(0.5, top_rate + 0.08), 4)},
-                        ]
+                        ],
+                        "rounding": best_rnd,
+                        "precision": best_prec,
                     },
                 ),
             )
 
-    # 2. Integer capacity/cap induction from accepted vs rejected quantities
+    # 2. Two-sided integer capacity/cap induction from accepted vs rejected quantities
     ok_qs = [
         int(obs["inputs"].get("qty", obs["inputs"].get("quantity", 0)))
         for obs in observations
@@ -201,10 +225,17 @@ def induce_hypotheses_from_observations(
         and int(obs.get("status_code", 200)) >= 400
     ]
     if ok_qs or bad_qs:
-        low_cap = max(ok_qs) if ok_qs else 1
-        high_cap = (min(bad_qs) - 1) if bad_qs else max(low_cap + 10, 20)
+        min_ok = min(ok_qs) if ok_qs else 1
+        max_ok = max(ok_qs) if ok_qs else 1
+        below_bad = [q for q in bad_qs if ok_qs and q < min_ok]
+        above_bad = [q for q in bad_qs if not ok_qs or q > max_ok]
+        low_min = (max(below_bad) + 1) if below_bad else 1
+        high_min = min_ok if ok_qs else 1
+        low_cap = max_ok if ok_qs else 1
+        high_cap = (min(above_bad) - 1) if above_bad else max(low_cap + 10, 20)
         if high_cap >= low_cap:
-            span = sorted(
+            lo_spans = sorted({low_min, high_min, *range(low_min, min(high_min + 1, low_min + 4))})
+            hi_spans = sorted(
                 {
                     low_cap,
                     (low_cap + high_cap) // 2,
@@ -212,12 +243,17 @@ def induce_hypotheses_from_observations(
                     *range(low_cap, min(high_cap + 1, low_cap + 8)),
                 }
             )
-            for cap in span:
-                _add(
-                    f"Induced cap <= {cap}",
-                    f"Accepts quantity in [1, {cap}]",
-                    ExecutableRuleSpec(rule_kind="inventory_cap", params={"max_stock": cap}),
-                )
+            for lo_val in lo_spans:
+                for cap in hi_spans:
+                    if cap >= lo_val:
+                        _add(
+                            f"Induced range [{lo_val}, {cap}]",
+                            f"Accepts quantity in [{lo_val}, {cap}]",
+                            ExecutableRuleSpec(
+                                rule_kind="inventory_cap",
+                                params={"min_stock": lo_val, "max_stock": cap},
+                            ),
+                        )
 
     # 3. State-guard induction from observed state transitions
     allowed_states: list[str] = []

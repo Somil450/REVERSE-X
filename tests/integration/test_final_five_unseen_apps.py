@@ -624,9 +624,16 @@ async def test_final_five_independent_apps_and_honest_failure_reporting(tmp_path
         IsolatedSandboxRunner().run_backend(p5 / "backend") as sb5,
         httpx.AsyncClient(base_url=sb5, timeout=5.0) as c5,
     ):
-        # Held-out test measuring whether coupled (intl + odd weight + <100) surcharge=18 is learned
+        # Held-out test measuring whether ALL 3 coupled predicates hold:
+        # zone == 'intl' AND weight_kg % 2 == 1 AND subtotal < 100
         r_intl_odd = await c5.post(
             "/api/parcels/rate", json={"zone": "intl", "weight_kg": 3, "subtotal": 50.0}
+        )
+        r_intl_odd_hi = await c5.post(
+            "/api/parcels/rate", json={"zone": "intl", "weight_kg": 3, "subtotal": 120.0}
+        )
+        r_intl_even = await c5.post(
+            "/api/parcels/rate", json={"zone": "intl", "weight_kg": 4, "subtotal": 50.0}
         )
         r_dom = await c5.post(
             "/api/parcels/rate", json={"zone": "domestic", "weight_kg": 3, "subtotal": 50.0}
@@ -634,7 +641,9 @@ async def test_final_five_independent_apps_and_honest_failure_reporting(tmp_path
         learned_coupled = (
             r_intl_odd.status_code == 200
             and r_intl_odd.json().get("surcharge") == 18.0
-            and r_dom.json().get("surcharge", 0.0) == 0.0
+            and r_intl_odd_hi.json().get("surcharge", -1.0) == 0.0
+            and r_intl_even.json().get("surcharge", -1.0) == 0.0
+            and r_dom.json().get("surcharge", -1.0) == 0.0
         )
     report.append(
         {

@@ -20,14 +20,25 @@ Verified in [`tests/integration/test_stage4_complex_reconstruction.py`](file:///
 | **`CorpLedger`** | Private relational SQLite (`depts -> claims`) + exclusive threshold rebate | `3` (`/api/approvals/evaluate`, `POST /api/claims`, `GET /api/claims`) | `'dept_id' in payload and 'role' in payload and 'subtotal' in payload`, `threshold_discount(min_spend=112.0, inclusive=False, rate=0.12)` | Complete ZIP, AST scan passed, generated pytest passed | Verified **exclusive** edge `112.0 -> False` vs `112.01 -> True`, plus independent `POST/GET /api/claims` SQLite persistence. |
 | **`DispatchFlow`** | Multi-step state transitions & async `asyncio.Queue` background worker | `3` (`/api/workflow/advance`, `POST /api/events`, `GET /api/events`) | `state_guard(allowed_from=['QUEUED', 'VERIFIED'], next_state='DISPATCHED')`, `'topic' in payload` | Complete ZIP, AST scan passed, generated pytest passed | Verified `QUEUED -> DISPATCHED (200)`, `VERIFIED -> DISPATCHED (200)`, `DRAFT -> 409`, and standalone `POST /api/events` execution. |
 
-## 3. Final Live Validation — Five Independent Unseen Applications (`llm_provider="mock"`)
+## 3. Five-App Regression Validation Suite (`v1.0 -> v1.1`, `llm_provider="mock"`)
 
-Verified in [`tests/integration/test_final_five_unseen_apps.py`](file:///c:/Users/anand/REVERSE-X/tests/integration/test_final_five_unseen_apps.py) -> [`benchmarks/results/live_five_apps_validation.json`](file:///c:/Users/anand/REVERSE-X/benchmarks/results/live_five_apps_validation.json) against five newly authored applications after shutting down each original Uvicorn server (no code modifications to the frozen v1.0 engine):
+Verified post-upgrade in [`tests/integration/test_final_five_unseen_apps.py`](file:///c:/Users/anand/REVERSE-X/tests/integration/test_final_five_unseen_apps.py) -> [`benchmarks/results/live_five_apps_validation.json`](file:///c:/Users/anand/REVERSE-X/benchmarks/results/live_five_apps_validation.json) after shutting down each original Uvicorn server:
 
-| Application | Held-Out Standalone Result | Verified Behavior & Honest Failures |
-| :--- | :---: | :--- |
-| **`TicketBox`** | **`6 / 8` Passed** | Passed `<44.99`, `=45.0`, `>=135.0`, `qty=4`, `qty=7 (409)`, `GET /api/tickets/hold`. **Failed:** `quote_floor_134.99_6.74` (`round_2dp` generated instead of `floor_2dp` -> `6.75`), `hold_min_qty_1_409` (`inventory_cap` missed lower `min_qty=2`), tier-2 cutoff localized to `127.5` (`1` unknown). |
-| **`MediSlot`** | **`4 / 4` Passed** | Exact reconstruction of `threshold_discount(min_spend=98.0, inclusive=True, discount_amount=14.5)` + DB visit persistence. |
-| **`CloudQuota`** | **`4 / 5` Passed** | Passed `IN_PROGRESS -> 200`, `DRAFT -> 409`, `POST/GET /api/allocations`. **Failed:** `promote_review_200` (`state_guard` recovered `allowed_from: ['IN_PROGRESS']`, omitting `'REVIEW'`). |
-| **`FinSplit`** | **`4 / 4` Passed** | Learned `threshold_discount(min_spend=92.5078, inclusive=True, rate=0.11)`, separating exclusive `92.5 -> False` from `92.51 -> True` + transfer persistence. |
-| **`ParcelMesh`** | **Unsupported (`coupled_rule_reconstructed: false`)** | Honest scope boundary: 3-way coupled string/modulo/threshold rule (`zone == 'intl' and weight_kg % 2 == 1 and subtotal < 100`) is outside 1D scalar induction. |
+| Application | v1.0 Baseline | v1.1 Verified Result | Reconstructed Behavior |
+| :--- | :---: | :---: | :--- |
+| **`TicketBox`** | `6 / 8` | **`8 / 8` Passed** | Tiered discount (`tiered_discount`, `min_spend=45.0 @ 5%`, `135.0 @ 18%`, **`rounding='floor', precision=2`** -> `134.99 => 6.74`) + two-sided **`inventory_cap({'min_stock': 2, 'max_stock': 6})`** + persistence (`0` unknowns). |
+| **`MediSlot`** | `4 / 4` | **`4 / 4` Passed** | `threshold_discount(min_spend=98.0, inclusive=True, discount_amount=14.5)` + SQLite visit persistence (`0` unknowns). |
+| **`CloudQuota`** | `4 / 5` | **`5 / 5` Passed** | Complete multi-source state transition guard **`state_guard({'allowed_from': ['IN_PROGRESS', 'REVIEW'], 'next_state': 'DONE'})`** + `1` honest open-world `IRUnknown` for unexplored unseen state names + allocation persistence. |
+| **`FinSplit`** | `4 / 4` | **`4 / 4` Passed** | Exclusive `> 92.5` threshold discrimination (`92.5 -> False`, `92.51 -> True` at `11%`) + ledger persistence (`0` unknowns). |
+| **`ParcelMesh`** | Unsupported (`false`) | **`coupled_rule_reconstructed: true`** | Multivariate Z3 CEGIS inference synthesized **`multivariate_rule`** with exact branch **`weight_kg % 2 == 1 and zone == 'intl' and subtotal < 100.0`** (`surcharge=18.0`, `0` unknowns). |
+
+## 4. Stage 7 — Four Brand-New Unseen Independent Applications (`v1.1`)
+
+Verified in [`tests/integration/test_v11_independent_apps.py`](file:///c:/Users/anand/REVERSE-X/tests/integration/test_v11_independent_apps.py) -> [`benchmarks/results/stage7_v11_independent_apps.json`](file:///c:/Users/anand/REVERSE-X/benchmarks/results/stage7_v11_independent_apps.json) from URL + `ScopePolicy` only, with original Uvicorn servers shut down cleanly before held-out sandbox execution (`25 / 25` total checks passing):
+
+| Application | Complexity Scope | Held-Out Standalone Checks | Verified Reconstruction Outcomes |
+| :--- | :--- | :---: | :--- |
+| **`FreightGrid`** | Coupled `zone == 'eu' and weight_kg % 2 == 0 and subtotal >= 75.0` + SQLite FK shipments | **`6 / 6` Passed** | Passed hit (`eu, weight=4, 80.0`), odd-weight miss, below-`75` miss (`74.99`), wrong-zone miss, `POST /api/shipments`, and `GET /api/shipments` persistence. |
+| **`RetailVault`** | Piecewise **`ceiling`** rounding (`30.01 * 0.06 -> 1.81`) + two-sided `[3, 8]` cap + persistence | **`8 / 8` Passed** | Passed `< 30` ineligible, ceiling `30.01 -> 1.81`, tier-2 `120.0 -> 18.0`, `qty=2 -> 409`, `qty=3 -> 200`, `qty=8 -> 200`, `qty=9 -> 409`, and reservation list persistence. |
+| **`DocuReview`** | 3-source state guard (`['DRAFT', 'REVIEW', 'ESCALATED'] -> 'PUBLISHED'`) + SQLite folders/docs | **`6 / 6` Passed** | Discovered all three source states (`200 -> PUBLISHED`), rejected `DONE -> 409`, and persisted relational docs via `POST/GET /api/docs`. |
+| **`LabQuota`** | Exclusive float `subtotal > 82.5` + **`round_half_up`** tie (`100.05 * 0.10 -> 10.01`) + ledger | **`5 / 5` Passed** | Separated `82.5 -> False` vs `82.51 -> True`, learned exact `round_half_up` tie-breaking (`10.01`), and verified `POST/GET /api/grants` persistence. |

@@ -39,6 +39,7 @@ class ExecutableRuleSpec(BaseModel):
         "inventory_cap",
         "state_guard",
         "constraint_guard",
+        "multivariate_rule",
         "expression",
     ]
     params: dict[str, Any] = Field(default_factory=dict)
@@ -123,6 +124,9 @@ class SCAREConfig(BaseModel):
     min_info_gain_threshold: float = Field(default=1e-4, ge=0.0)
     max_contradictions_before_prune: int = Field(default=1, ge=1)
     target_validation_accuracy: float = Field(default=0.95, gt=0.0, le=1.0)
+    enable_v3_controller: bool = True
+    fallback_to_pure_ig: bool = True
+    max_boundary_refinement_fraction: float = Field(default=0.5, gt=0.0, le=1.0)
 
 
 class SCAREResult(BaseModel):

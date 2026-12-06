@@ -54,3 +54,22 @@ Evaluated via [`scripts/run_live_validation_stats.py`](scripts/run_live_validati
 
 - **Paired `scare_v2_enhanced` vs `pure_ig` (48 paired runs):** `v2_wins_accuracy = 6` (continuous inclusive cutoffs `inc_37_pct9`, `inc_88_5_pct16`), `ties_accuracy = 24`, `ig_wins_accuracy = 18` (`exc_105_pct15`, `exc_48_5_fixed850`, `exc_62_pct11`, `range_4_14`, `tier_35_110`, `tier_60_140`), `mean_acc_delta_v2_minus_ig = -0.0938`, `v2_lower_cost_count = 13`, `mean_cost_delta_v2_minus_ig = +0.283`.
 - **Generalization Verdict:** The initial 6-rule win (`0.9583` vs `0.9167`) did **not** generalize across all 16 unseen rules on the frozen v1.0 engine. `scare_v2_enhanced` generalizes strongly on continuous scalar threshold localization (`0.012` vs `0.833` MAE), whereas `pure_ig` achieves higher aggregate held-out accuracy (`0.9688` vs `0.8750`) and lower cost (`4.29` vs `4.57`) when `integer_cap`, `piecewise_tiered`, and tight `exclusive_threshold` rules are included.
+
+---
+
+## 5. REVERSE-X v1.1 Upgrade Validation Results (Stages 1–9)
+
+Every failure and limitation documented above in v1.0 was engineered and re-validated in **REVERSE-X v1.1** (`Decimal` rounding inference, Z3 two-sided/disjoint bounds, multi-source state transition explorer, multivariate CEGIS inference, and `SCARE V3` adaptive controller):
+
+| Validation Dimension | v1.0 Baseline Result | v1.1 Verified Result | Evidence Source |
+| :--- | :---: | :---: | :--- |
+| **`TicketBox` Standalone** | `6 / 8` (`round_2dp`, missed `min_qty=2`) | **`8 / 8` Passed** (`floor`, precision `2`, `min_stock=2`, `max_stock=6`) | [live_five_apps_validation.json](benchmarks/results/live_five_apps_validation.json) |
+| **`MediSlot` & `FinSplit` Standalone** | `4 / 4`, `4 / 4` | **`4 / 4`**, **`4 / 4`** (Regressions cleanly retained) | [live_five_apps_validation.json](benchmarks/results/live_five_apps_validation.json) |
+| **`CloudQuota` Standalone** | `4 / 5` (missed `'REVIEW'`) | **`5 / 5` Passed** (`allowed_from: ['IN_PROGRESS', 'REVIEW']`) | [live_five_apps_validation.json](benchmarks/results/live_five_apps_validation.json) |
+| **`ParcelMesh` Standalone** | Unsupported (`coupled_rule_reconstructed: false`) | **Reconstructed (`coupled_rule_reconstructed: true`)** (`weight_kg % 2 == 1 and zone == 'intl' and subtotal < 100.0`) | [live_five_apps_validation.json](benchmarks/results/live_five_apps_validation.json) |
+| **Stage 7 Four Brand-New Unseen Apps** | N/A | **`25 / 25` Passed** (`FreightGrid` `6/6`, `RetailVault` `8/8`, `DocuReview` `6/6`, `LabQuota` `5/5`) | [stage7_v11_independent_apps.json](benchmarks/results/stage7_v11_independent_apps.json) |
+| **Stage 6 Locked `final_eval` (`24` Unseen Rules × `3` Seeds = `72` Runs/Method)** | `scare_v2` `0.9192` (`72` runs); `pure_ig` `0.8968` | **`scare_v3` `0.9609 ± 0.0186`** (`0.0043` MAE; `+0.0641 ± 0.0473` over `pure_ig`, `+0.0417 ± 0.0307` over `scare_v2`) | [stage6_v11_eval.json](benchmarks/results/stage6_v11_eval.json) |
+| **Stage 8 Real LLM & Docker Host Re-Check** | `BLOCKED` | **`BLOCKED`** (`BLOCKED_HOST_UNAVAILABLE`, `BLOCKED_NO_API_KEY`, `BLOCKED_NO_DOCKER_DAEMON`; `public_deployment_allowed: false`) | [real_llm_verification.json](benchmarks/results/real_llm_verification.json), [docker_isolation_verification.json](benchmarks/results/docker_isolation_verification.json) |
+| **Post-Final-Edit Suite & Build** | `58 passed in 947.49s` | **`65 passed in 1107.15s`** (`ruff format --check .` `162` files, `mypy` `94` files, `alembic upgrade head`, `npm run build` `2026` modules in `11.85s`) | Verified CLI |
+
+- **Honest Release Gate:** Functional generalization defects from v1.0 are resolved across all `9 / 9` independent test applications and `72` paired locked evaluation runs; however, release deployment remains **NOT PRODUCTION-READY (`public_deployment_allowed: false`)** on this host until [`scripts/verify_docker_sandbox.py`](scripts/verify_docker_sandbox.py) and live LLM execution pass on a Docker + Ollama/API-key host.

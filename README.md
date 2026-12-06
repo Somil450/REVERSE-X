@@ -139,7 +139,7 @@ Measured directly across **60 runs per method** (20 apps × seeds `[11, 22, 33]`
 
 **Key Findings:**
 - `reversex_scare_full` achieves **100% held-out accuracy** across the 20 ReverseBench applications (`dev`, `val`, and `eval`) with **36.4% fewer active interactions** than random exploration (`3.32` vs `5.22`), **44.2% fewer** than BFS (`5.95`), and **58.5% fewer** than budget-capped AALpy $L^*$ (`8.00`), while outperforming passive `llm_only` inference (`0.7414`, and `0.6794` on held-out `eval`).
-- **SCARE v2 & Expanded 16-Rule Generalization:** Combining 2-step Bellman lookahead, state-reset cost optimization, dynamic expansion, and Z3/binary boundary refinement (`core/learning/boundary_discovery.py`) cut threshold MAE on the initial 6-rule study (`5.50` -> `0.022`, `0.9583` vs `0.9167` acc). When expanded to **16 unseen targets × 3 seeds (`48` paired runs/method)** in [live_validation_scare_stats.json](benchmarks/results/live_validation_scare_stats.json), `scare_v2_enhanced` maintained superior boundary precision (`0.012` vs `0.833` MAE) while `pure_ig` achieved higher overall accuracy (`0.9688` vs `0.8750`) and lower cost (`4.29` vs `4.57`) across `integer_cap`, `piecewise_tiered`, and tight `exclusive_threshold` cases. See [BOUNDARY_DISCOVERY.md](BOUNDARY_DISCOVERY.md), [SCARE_ALGORITHM_ANALYSIS.md](SCARE_ALGORITHM_ANALYSIS.md), and [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md).
+- **SCARE V3 & v1.1 Generalization Across 36 Unseen Rules:** After v1.0 live validation identified structural budget starvation in SCARE V2 (`0.8750` vs `0.9688` `pure_ig` across 16 targets), **REVERSE-X v1.1** introduced **SCARE V3** (`core/learning/scare_v3.py`), exact `Decimal` rounding (`arithmetic_inference.py`), two-sided/disjoint bounds (`constraint_solver.py`), multi-source state transition exploration (`state_explorer.py`), and Z3 CEGIS multivariate synthesis (`multivariate_inference.py`). Across **24 locked `final_eval` targets × 3 seeds = `72` runs/method (`B = 10`)** in [`stage6_v11_eval.json`](benchmarks/results/stage6_v11_eval.json), **`scare_v3`** achieved **`0.9609 ± 0.0186` accuracy** (`0.0043` MAE), outperforming `scare_v2` (`0.9192`), `pure_ig` (`0.8968`), `scare_v1` (`0.8825`), `aalpy_active` (`0.8968`), and `seed_only` (`0.5782`), with `1.00` unsupported behavior detection rate. See [`SCARE_V3_ALGORITHM.md`](SCARE_V3_ALGORITHM.md), [`MULTIVARIATE_INFERENCE.md`](MULTIVARIATE_INFERENCE.md), and [`LIVE_VALIDATION_REPORT.md`](LIVE_VALIDATION_REPORT.md).
 
 ---
 
@@ -228,13 +228,13 @@ npm run dev
 Open **`http://localhost:5173`** (API docs available at **`http://127.0.0.1:8000/docs`**).
 
 ### 3. Run Full Verification Suite
-Verified passing across the repository (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
+Verified passing across the repository post-v1.1 upgrade (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
 ```powershell
 .\.venv\Scripts\ruff.exe check .                      # All checks passed
-.\.venv\Scripts\ruff.exe format --check .             # 152 files formatted
-.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 90 source files, 0 errors
-.\.venv\Scripts\pytest.exe -v                         # 58 passed in 947.49s
-cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules, 19.81s)
+.\.venv\Scripts\ruff.exe format --check .             # 162 files formatted
+.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 94 source files, 0 errors
+.\.venv\Scripts\pytest.exe -v                         # 65 passed in 1107.15s (0:18:27)
+cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules, 11.85s)
 ```
 
 ### 4. Run ReverseBench Evaluation
@@ -254,7 +254,7 @@ docker compose up --build -d
 - **Engineering & Architecture:** [Requirements](docs/REQUIREMENTS.md) · [Architecture](docs/ARCHITECTURE.md) · [HLD](docs/HLD.md) · [LLD](docs/LLD.md) · [Threat Model](docs/THREAT_MODEL.md)
 - **ADRs & Diagrams:** [ADR-001](docs/adr/ADR-001-modular-monolith-and-clean-architecture.md) · [ADR-002](docs/adr/ADR-002-provider-independent-llm-and-scare-grounding.md) · [ADR-003](docs/adr/ADR-003-epistemic-labeling-and-untrusted-target-isolation.md) · [Diagrams](docs/diagrams/component_diagram.md)
 - **Guides:** [API Guide](docs/API_GUIDE.md) · [User Guide](docs/USER_GUIDE.md) · [Deployment Guide](docs/DEPLOYMENT.md)
-- **v1.0 Audit & Verification Reports:** [Live Validation Report](LIVE_VALIDATION_REPORT.md) · [Implementation Audit](IMPLEMENTATION_AUDIT.md) · [Boundary Discovery](BOUNDARY_DISCOVERY.md) · [SCARE Analysis](SCARE_ALGORITHM_ANALYSIS.md) · [Benchmark Methodology](BENCHMARK_METHODOLOGY.md) · [Real LLM Verification](REAL_LLM_VERIFICATION.md) · [E2E Verification](END_TO_END_VERIFICATION.md) · [Security Audit](SECURITY_AUDIT.md) · [Performance Report](PERFORMANCE_REPORT.md) · [Research Manuscript](RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
+- **v1.1 Reports, Audit & Verification:** [SCARE V3 Algorithm](SCARE_V3_ALGORITHM.md) · [Multivariate Inference](MULTIVARIATE_INFERENCE.md) · [Live Validation Report](LIVE_VALIDATION_REPORT.md) · [Implementation Audit](IMPLEMENTATION_AUDIT.md) · [Boundary Discovery](BOUNDARY_DISCOVERY.md) · [SCARE Analysis](SCARE_ALGORITHM_ANALYSIS.md) · [Benchmark Methodology](BENCHMARK_METHODOLOGY.md) · [Real LLM Verification](REAL_LLM_VERIFICATION.md) · [E2E Verification](END_TO_END_VERIFICATION.md) · [Security Audit](SECURITY_AUDIT.md) · [Performance Report](PERFORMANCE_REPORT.md) · [Research Manuscript](RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
 - **Research & Benchmarks:** [Prior Art](docs/PRIOR_ART.md) · [Research Gap (SCARE)](docs/RESEARCH_GAP.md) · [Benchmark Plan](docs/BENCHMARK_PLAN.md) · [Original Manuscript](docs/RESEARCH_MANUSCRIPT.md)
 
 ---
@@ -264,6 +264,6 @@ docker compose up --build -d
 > **Release Readiness:** **NOT PRODUCTION-READY (`PARTIAL VALIDATION`).** Production readiness is blocked on this host until [`scripts/verify_docker_sandbox.py`](scripts/verify_docker_sandbox.py) passes against a live Docker Desktop Engine and real LLM inference is validated on a host with Ollama / RTX 3050 6 GB (or an active external API key). See [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md).
 
 - **Host-Specific Runtime Blockers (`BLOCKED`):** `docker` and `ollama` are not installed on this Windows/WSL2 host (`IsAdministrator = False`, active GPU `Intel(R) Iris(R) Xe Graphics` without RTX 3050 / `nvidia-smi`, `15.65 GB` RAM, `~74 KB/s` CDN download rate vs `2.02 GB` `OllamaSetup.exe`, and zero external LLM API keys set). Native OpenAI-compatible & Ollama LangChain adapters were verified end-to-end against local HTTP test servers without mock fallback, and `DockerSandboxRunner` CLI flags/timeout cleanup were verified in unit tests.
-- **Frozen v1.0 Functional Limitations (5-App Live Validation):** Under deterministic `llm_provider="mock"` validation across 5 newly authored unseen apps, `MediSlot` (`4/4`) and `FinSplit` (`4/4`) passed cleanly, while `TicketBox` (`6/8`: `floor_2dp` emission on `tiered_discount` and lower bound `min_qty=2` on `inventory_cap`), `CloudQuota` (`4/5`: missed secondary `'REVIEW'` transition source), and `ParcelMesh` (unsupported 3-way coupled string/modulo/threshold rule) exposed exact boundaries of the frozen engine.
+- **v1.1 Independent Standalone Apps (`9 / 9` Passed):** Under deterministic `llm_provider="mock"` validation after original server shutdown, all 5 regression targets (`TicketBox` `8/8`, `MediSlot` `4/4`, `CloudQuota` `5/5`, `FinSplit` `4/4`, `ParcelMesh` `weight_kg % 2 == 1 and zone == 'intl' and subtotal < 100.0`) and 4 brand-new independent apps (`FreightGrid` `6/6`, `RetailVault` `8/8`, `DocuReview` `6/6`, `LabQuota` `5/5`) passed standalone held-out checks. See [END_TO_END_VERIFICATION.md](END_TO_END_VERIFICATION.md).
 - **Public Exposure Gate:** Do not expose this API publicly until `DockerSandboxRunner` passes against a live Docker daemon with host-level network isolation and gateway TLS/auth.
 - **Bounded Equivalence:** Behavioral equivalence is strictly reported within tested traces and permitted policy boundaries, never claimed universally.

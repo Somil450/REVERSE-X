@@ -49,16 +49,38 @@ class Z3DistinguishingSolver:
                     generated_by="z3_distinguisher",
                 )
 
-        # 2. Inventory / quantity cap separation over integer domain
+        # 2. Two-sided / disjoint inventory / quantity cap separation over integer domain
         if s1.rule_kind == "inventory_cap" and s2.rule_kind == "inventory_cap":
             q = Int("qty")
             solver = Solver()
-            cap1 = int(s1.params.get("max_stock", 10))
-            cap2 = int(s2.params.get("max_stock", 10))
-            solver.add(q >= 1, q <= max(cap1, cap2) + 5)
-            acc1 = And(q >= 1, q <= cap1)
-            acc2 = And(q >= 1, q <= cap2)
-            solver.add(acc1 != acc2)
+            hi_limit = max(
+                int(s1.params.get("max_stock", 10)),
+                int(s2.params.get("max_stock", 10)),
+                25,
+            )
+            solver.add(q >= 0, q <= hi_limit)
+
+            def _z3_cap(params: dict[str, Any]) -> Any:
+                from z3 import Or
+
+                if "intervals" in params and isinstance(params["intervals"], list):
+                    terms = []
+                    for iv in params["intervals"]:
+                        if len(iv) >= 4:
+                            lo_v, hi_v = int(iv[0]), int(iv[1])
+                            lo_c = (q >= lo_v) if iv[2] else (q > lo_v)
+                            hi_c = (q <= hi_v) if iv[3] else (q < hi_v)
+                            terms.append(And(lo_c, hi_c))
+                    return Or(*terms) if terms else (q < 0)
+                lo_v = int(params.get("min_stock", 1))
+                hi_v = int(params.get("max_stock", 10))
+                inc_lo = bool(params.get("inclusive_min", True))
+                inc_hi = bool(params.get("inclusive", True))
+                lo_c = (q >= lo_v) if inc_lo else (q > lo_v)
+                hi_c = (q <= hi_v) if inc_hi else (q < hi_v)
+                return And(lo_c, hi_c)
+
+            solver.add(_z3_cap(s1.params) != _z3_cap(s2.params))
             if solver.check() == sat:
                 val = int(solver.model()[q].as_long())
                 return CandidateExperiment(

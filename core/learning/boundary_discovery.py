@@ -9,6 +9,7 @@ from z3 import Int, Real, Solver, sat
 
 from core.domain.behavior import IRBoundaryInterval, IRUnknown
 from core.domain.scare import ExecutableRuleSpec
+from core.learning.arithmetic_inference import ArithmeticInferenceEngine
 
 NumericProbeFn = Callable[[float], Awaitable[tuple[dict[str, Any], int]]]
 
@@ -98,14 +99,14 @@ def z3_interior_probe(
 
     # Continuous domain: bisect normally, preferring clean decimal/integer splits when narrow
     mid = round((lo + hi) / 2.0, 4)
-    if (hi - lo) <= 1.2:
+    if (hi - lo) <= 8.0:
         clean_cands = [
             float(k)
             for k in range(math.floor(lo) + 1, math.ceil(hi) + 1)
             if lo + eps <= float(k) <= hi - eps and float(k) not in tested
         ]
         if clean_cands:
-            return clean_cands[len(clean_cands) // 2]
+            return min(clean_cands, key=lambda c: abs(c - mid))
 
     if mid not in tested and lo < mid < hi:
         return mid
@@ -169,7 +170,8 @@ class BoundaryDiscoveryEngine:
             cache[key] = s
             return s
 
-        while (hi_s.x - lo_s.x) > tol and probes_used < budget:
+        anchor_reserve = 2 if (not is_integer and budget >= 6) else 0
+        while (hi_s.x - lo_s.x) > tol and probes_used < max(1, budget - anchor_reserve):
             cand = z3_interior_probe(
                 lo_s.x,
                 hi_s.x,
@@ -209,11 +211,12 @@ class BoundaryDiscoveryEngine:
                     operator = ">="
                     resolved_val = float(int(hi_s.x))
         else:
-            # Check clean rounded anchor between [lo_s.x, hi_s.x] for inclusive >= vs exclusive >
+            # Check clean rounded anchors inside [lo_s.x, hi_s.x] for >= vs >
             anchor_candidates = sorted(
                 {
                     round(hi_s.x, 2),
                     round(lo_s.x, 2),
+                    round((lo_s.x + hi_s.x) / 2.0, 1),
                     float(math.floor(hi_s.x)),
                     float(math.ceil(lo_s.x)),
                 }
@@ -221,8 +224,7 @@ class BoundaryDiscoveryEngine:
             valid_anchors = [
                 a for a in anchor_candidates if lo_s.x - self._eps <= a <= hi_s.x + self._eps
             ]
-            # Test clean boundary candidate (e.g., 65.0) and neighbor (65.0 - eps or 65.0 + eps)
-            if valid_anchors and probes_used + 2 <= budget and (hi_s.x - lo_s.x) <= 1.0:
+            if valid_anchors and probes_used + 2 <= budget and (hi_s.x - lo_s.x) <= 1.5:
                 b = min(
                     valid_anchors,
                     key=lambda v: (
@@ -234,7 +236,6 @@ class BoundaryDiscoveryEngine:
                 )
                 s_at_b = await _query(b)
                 if _same_pricing_family(s_at_b.regime, hi_s.regime, s_at_b.x, hi_s.x):
-                    # High regime holds at b -> check b - eps
                     s_below = await _query(round(b - self._eps, 4))
                     if _same_pricing_family(s_below.regime, lo_s.regime, s_below.x, lo_s.x):
                         lo_s = s_below
@@ -243,7 +244,6 @@ class BoundaryDiscoveryEngine:
                         operator = "<" if hi_s.regime[0] == "rejected" else ">="
                         resolved_val = b
                 else:
-                    # Low regime holds at b -> check b + eps
                     s_above = await _query(round(b + self._eps, 4))
                     if _same_pricing_family(s_above.regime, hi_s.regime, s_above.x, hi_s.x):
                         lo_s = s_at_b
@@ -265,7 +265,6 @@ class BoundaryDiscoveryEngine:
         inferred_fixed: float | None = None
         if hi_s.regime[0] == "positive_discount":
             inferred_rate = float(hi_s.regime[1])
-            # Check whether constant fixed amount vs proportional rate across high samples
             high_pts = [
                 s for s in cache.values() if s.x >= hi_s.x and s.regime[0] == "positive_discount"
             ]
@@ -310,7 +309,7 @@ class BoundaryDiscoveryEngine:
         is_integer: bool = False,
         total_budget: int = 20,
     ) -> tuple[list[IRBoundaryInterval], list[IRUnknown], list[BoundarySample]]:
-        """Discover all transitions/boundaries across a scalar axis and expose unresolved gaps."""
+        """Discover two-sided/disjoint boundaries, arithmetic rounding, and unresolved gaps."""
         cache: dict[float, BoundarySample] = {}
         for x_val, out, st in initial_observations:
             k = float(int(x_val)) if is_integer else round(float(x_val), 4)
@@ -321,103 +320,210 @@ class BoundaryDiscoveryEngine:
                 regime=classify_observation_regime(k, out, st),
             )
 
-        sorted_pts = sorted(cache.values(), key=lambda s: s.x)
         intervals: list[IRBoundaryInterval] = []
         unknowns: list[IRUnknown] = []
         probes_spent = 0
 
-        for idx in range(len(sorted_pts) - 1):
-            left, right = sorted_pts[idx], sorted_pts[idx + 1]
-            if not _same_pricing_family(left.regime, right.regime, left.x, right.x):
-                rem = total_budget - probes_spent
-                if rem <= 0:
-                    unknowns.append(
-                        IRUnknown(
-                            area=f"boundary:{target_endpoint}:{field_name}",
-                            description=(
-                                f"Discontinuity bracket [{left.x}, {right.x}] could not be refined "
-                                "because boundary probe budget was exhausted."
-                            ),
-                            reason="budget_exhausted",
-                            candidate_hypotheses=[
-                                f"{field_name} transition in [{left.x}, {right.x}]"
-                            ],
-                        )
-                    )
-                    intervals.append(
-                        IRBoundaryInterval(
-                            field_name=field_name,
-                            target_endpoint=target_endpoint,
-                            boundary_kind="threshold",
-                            lower_bound=round(left.x, 4),
-                            upper_bound=round(right.x, 4),
-                            operator="unresolved",
-                            resolved_exact=False,
-                        )
-                    )
-                    continue
+        async def _probe_cached(x_val: float) -> BoundarySample:
+            nonlocal probes_spent
+            k = float(int(x_val)) if is_integer else round(float(x_val), 4)
+            if k in cache:
+                return cache[k]
+            probes_spent += 1
+            out, st = await probe_fn(k)
+            s = BoundarySample(
+                x=k,
+                status_code=st,
+                output=out,
+                regime=classify_observation_regime(k, out, st),
+            )
+            cache[k] = s
+            return s
 
-                b_kind = (
-                    "piecewise_tier"
-                    if (
-                        left.regime[0] == "positive_discount"
-                        and right.regime[0] == "positive_discount"
-                    )
-                    else "threshold"
+        # Ensure two-sided coverage on integer/rejection axes when left or right tail is unprobed
+        has_rejection = any(s.regime[0] == "rejected" for s in cache.values())
+        accepted_pts = sorted(s.x for s in cache.values() if s.regime[0] != "rejected")
+        if (is_integer or has_rejection) and accepted_pts and probes_spent + 2 <= total_budget:
+            min_acc = accepted_pts[0]
+            max_acc = accepted_pts[-1]
+            left_rejected = any(s.x < min_acc and s.regime[0] == "rejected" for s in cache.values())
+            if not left_rejected and min_acc > (1.0 if is_integer else 0.0):
+                await _probe_cached(1.0 if is_integer else 0.0)
+            right_rejected = any(
+                s.x > max_acc and s.regime[0] == "rejected" for s in cache.values()
+            )
+            if not right_rejected and probes_spent + 1 <= total_budget:
+                hi_probe = (
+                    float(int(max(max_acc * 2, max_acc + 8)))
+                    if is_integer
+                    else max(max_acc * 2, max_acc + 25.0)
                 )
-                iv = await self.refine_bracket(
-                    field_name=field_name,
-                    target_endpoint=target_endpoint,
-                    low_sample=left,
-                    high_sample=right,
-                    probe_fn=probe_fn,
-                    cache=cache,
-                    boundary_kind=b_kind,
-                    is_integer=is_integer,
-                    budget_remaining=rem,
-                )
-                probes_spent += iv.probes_used
-                intervals.append(iv)
-                if not iv.resolved_exact:
-                    unknowns.append(
-                        IRUnknown(
-                            area=f"boundary:{target_endpoint}:{field_name}",
-                            description=(
-                                f"Boundary for '{field_name}' narrowed only to interval "
-                                f"[{iv.lower_bound}, {iv.upper_bound}] "
-                                f"(width={round(iv.upper_bound - iv.lower_bound, 4)})."
-                            ),
-                            reason="budget_exhausted",
-                            candidate_hypotheses=[
-                                f"{field_name} >= {iv.lower_bound}",
-                                f"{field_name} >= {iv.upper_bound}",
-                            ],
-                        )
-                    )
+                await _probe_cached(hi_probe)
 
-        # Infer rounding mode if a linear positive rate regime exists with spare budget
+        sorted_pts = sorted(cache.values(), key=lambda s: s.x)
+        discontinuity_pairs = [
+            (sorted_pts[idx], sorted_pts[idx + 1])
+            for idx in range(len(sorted_pts) - 1)
+            if not _same_pricing_family(
+                sorted_pts[idx].regime,
+                sorted_pts[idx + 1].regime,
+                sorted_pts[idx].x,
+                sorted_pts[idx + 1].x,
+            )
+        ]
+        reserve_for_arith = 2 if (not is_integer and total_budget >= 14) else 0
+        for b_idx, (left, right) in enumerate(discontinuity_pairs):
+            rem = max(0, total_budget - reserve_for_arith - probes_spent)
+            remaining_brackets = len(discontinuity_pairs) - b_idx
+            per_bracket_budget = rem // remaining_brackets if remaining_brackets > 0 else rem
+            if rem <= 0:
+                unknowns.append(
+                    IRUnknown(
+                        area=f"boundary:{target_endpoint}:{field_name}",
+                        description=(
+                            f"Discontinuity bracket [{left.x}, {right.x}] could not be refined "
+                            "because boundary probe budget was exhausted."
+                        ),
+                        reason="budget_exhausted",
+                        candidate_hypotheses=[f"{field_name} transition in [{left.x}, {right.x}]"],
+                    )
+                )
+                intervals.append(
+                    IRBoundaryInterval(
+                        field_name=field_name,
+                        target_endpoint=target_endpoint,
+                        boundary_kind="threshold",
+                        lower_bound=round(left.x, 4),
+                        upper_bound=round(right.x, 4),
+                        operator="unresolved",
+                        resolved_exact=False,
+                    )
+                )
+                continue
+
+            b_kind = (
+                "piecewise_tier"
+                if (
+                    left.regime[0] == "positive_discount" and right.regime[0] == "positive_discount"
+                )
+                else "threshold"
+            )
+            iv = await self.refine_bracket(
+                field_name=field_name,
+                target_endpoint=target_endpoint,
+                low_sample=left,
+                high_sample=right,
+                probe_fn=probe_fn,
+                cache=cache,
+                boundary_kind=b_kind,
+                is_integer=is_integer,
+                budget_remaining=max(per_bracket_budget, 1),
+            )
+            probes_spent += iv.probes_used
+            intervals.append(iv)
+            if not iv.resolved_exact:
+                unknowns.append(
+                    IRUnknown(
+                        area=f"boundary:{target_endpoint}:{field_name}",
+                        description=(
+                            f"Boundary for '{field_name}' narrowed only to interval "
+                            f"[{iv.lower_bound}, {iv.upper_bound}] "
+                            f"(width={round(iv.upper_bound - iv.lower_bound, 4)})."
+                        ),
+                        reason="budget_exhausted",
+                        candidate_hypotheses=[
+                            f"{field_name} >= {iv.lower_bound}",
+                            f"{field_name} >= {iv.upper_bound}",
+                        ],
+                    )
+                )
+
+        # Generalized Decimal rounding & precision discrimination for proportional rates
         final_samples = sorted(cache.values(), key=lambda s: s.x)
         if not is_integer and probes_spent < total_budget:
-            pos_iv = next((iv for iv in intervals if iv.inferred_rate and iv.resolved_exact), None)
-            if pos_iv is not None and pos_iv.resolved_value is not None:
-                frac_x = round(pos_iv.resolved_value + 2.33, 2)
-                if frac_x not in cache:
-                    out_f, st_f = await probe_fn(frac_x)
-                    cache[frac_x] = BoundarySample(
-                        x=frac_x,
-                        status_code=st_f,
-                        output=out_f,
-                        regime=classify_observation_regime(frac_x, out_f, st_f),
+            rate_ivs = [
+                iv
+                for iv in intervals
+                if iv.inferred_rate is not None and iv.inferred_rate > 0 and iv.resolved_exact
+            ]
+            if rate_ivs:
+                arith_engine = ArithmeticInferenceEngine()
+                rate_obs: list[tuple[float, float, float]] = []
+                # Collect (x, rate, observed_discount) paired against matched interval rates
+                ordered_rate_ivs = sorted(rate_ivs, key=lambda i: i.lower_bound)
+                for samp in final_samples:
+                    if samp.regime[0] != "positive_discount" or "discount" not in samp.output:
+                        continue
+                    matched_rate: float | None = None
+                    for iv_r in reversed(ordered_rate_ivs):
+                        thr = (
+                            iv_r.resolved_value
+                            if iv_r.resolved_value is not None
+                            else iv_r.upper_bound
+                        )
+                        ok_iv = (samp.x >= thr) if iv_r.operator != ">" else (samp.x > thr)
+                        if ok_iv and iv_r.inferred_rate is not None:
+                            matched_rate = iv_r.inferred_rate
+                            break
+                    if matched_rate is not None:
+                        rate_obs.append((samp.x, matched_rate, float(samp.output["discount"])))
+
+                arith_res = arith_engine.evaluate_observations(rate_observations=rate_obs)
+                probe_budget = min(4, total_budget - probes_spent)
+                arith_probes = 0
+                while (
+                    arith_res.is_ambiguous
+                    and arith_res.distinguishing_probes
+                    and arith_probes < probe_budget
+                ):
+                    p_x = arith_res.distinguishing_probes[0]
+                    if p_x in cache:
+                        next_cand = next(
+                            (c for c in arith_res.distinguishing_probes if c not in cache), None
+                        )
+                        if next_cand is None:
+                            break
+                        p_x = next_cand
+                    arith_probes += 1
+                    s_arith = await _probe_cached(p_x)
+                    if s_arith.regime[0] == "positive_discount" and "discount" in s_arith.output:
+                        m_rate = rate_ivs[0].inferred_rate or float(s_arith.regime[1])
+                        for iv_r in reversed(ordered_rate_ivs):
+                            thr = (
+                                iv_r.resolved_value
+                                if iv_r.resolved_value is not None
+                                else iv_r.upper_bound
+                            )
+                            ok_iv = (p_x >= thr) if iv_r.operator != ">" else (p_x > thr)
+                            if ok_iv and iv_r.inferred_rate is not None:
+                                m_rate = iv_r.inferred_rate
+                                break
+                        rate_obs.append((p_x, m_rate, float(s_arith.output["discount"])))
+                        arith_res = arith_engine.evaluate_observations(rate_observations=rate_obs)
+
+                for iv_r in rate_ivs:
+                    iv_r.rounding_mode = arith_res.inferred_mode
+                    iv_r.rounding_precision = arith_res.inferred_precision
+                # Emit arithmetic unknown only if rounding ambiguity was budget-blocked
+                non_eq_modes = [h.rounding_mode for h in arith_res.surviving_modes]
+                if (
+                    arith_res.is_ambiguous
+                    and len(non_eq_modes) > 1
+                    and probes_spent >= total_budget
+                ):
+                    unknowns.append(
+                        IRUnknown(
+                            area=f"arithmetic:{target_endpoint}:{field_name}",
+                            description=(
+                                f"Multiple Decimal rounding modes remain consistent: {non_eq_modes}"
+                            ),
+                            reason="budget_exhausted",
+                            candidate_hypotheses=[
+                                f"{h.rounding_mode}(p={h.precision})"
+                                for h in arith_res.surviving_modes
+                            ],
+                        )
                     )
-                    if st_f < 400 and "discount" in out_f and pos_iv.inferred_rate:
-                        disc_obs = float(out_f["discount"])
-                        raw = frac_x * pos_iv.inferred_rate
-                        flr = math.floor(raw * 100.0) / 100.0
-                        rnd = round(raw, 2)
-                        if abs(disc_obs - flr) < 1e-6 and abs(flr - rnd) > 1e-6:
-                            pos_iv.rounding_mode = "floor_2dp"
-                        else:
-                            pos_iv.rounding_mode = "round_2dp"
                 final_samples = sorted(cache.values(), key=lambda s: s.x)
 
         return intervals, unknowns, final_samples
@@ -429,21 +535,66 @@ class BoundaryDiscoveryEngine:
         samples: list[BoundarySample],
         is_integer: bool = False,
     ) -> ExecutableRuleSpec | None:
-        """Synthesize an accurate `ExecutableRuleSpec` from discovered intervals and samples."""
+        """Synthesize an `ExecutableRuleSpec` supporting two-sided/disjoint & Decimal rules."""
         if not intervals:
             return None
 
-        if is_integer:
-            caps = [iv for iv in intervals if iv.boundary_kind == "cap" and iv.resolved_value]
-            mins = [iv for iv in intervals if iv.boundary_kind == "minimum" and iv.resolved_value]
-            params: dict[str, Any] = {}
-            if caps and caps[0].resolved_value is not None:
-                params["max_stock"] = int(caps[0].resolved_value)
-                params["inclusive"] = caps[0].operator == "<="
-            if mins and mins[0].resolved_value is not None:
-                params["min_stock"] = int(mins[0].resolved_value)
-            if params:
-                return ExecutableRuleSpec(rule_kind="inventory_cap", params=params)
+        accepted = sorted(s.x for s in samples if s.regime[0] != "rejected")
+        rej_ivs = sorted(
+            [iv for iv in intervals if iv.boundary_kind in {"minimum", "cap", "maximum"}],
+            key=lambda i: i.lower_bound,
+        )
+
+        if is_integer or (
+            rej_ivs and all(s.regime[0] in {"accepted", "rejected"} for s in samples)
+        ):
+            # Check for multiple disjoint intervals vs single 2-sided/1-sided constraint
+            mins = [
+                iv
+                for iv in rej_ivs
+                if iv.boundary_kind == "minimum" and iv.resolved_value is not None
+            ]
+            maxs = [
+                iv
+                for iv in rej_ivs
+                if iv.boundary_kind in {"cap", "maximum"} and iv.resolved_value is not None
+            ]
+            if len(mins) >= 2 and len(maxs) >= 2 and len(mins) == len(maxs):
+                disjoint = []
+                for iv_lo, iv_hi in zip(mins, maxs, strict=True):
+                    disjoint.append(
+                        [
+                            iv_lo.resolved_value,
+                            iv_hi.resolved_value,
+                            iv_lo.operator == ">=",
+                            iv_hi.operator == "<=",
+                        ]
+                    )
+                return ExecutableRuleSpec(
+                    rule_kind="inventory_cap",
+                    params={"intervals": disjoint},
+                )
+
+            if is_integer and (mins or maxs):
+                params_i: dict[str, Any] = {}
+                if maxs and maxs[0].resolved_value is not None:
+                    params_i["max_stock"] = int(maxs[0].resolved_value)
+                    params_i["inclusive"] = maxs[0].operator == "<="
+                elif accepted and any(
+                    s.regime[0] == "rejected" and s.x > max(accepted) for s in samples
+                ):
+                    params_i["max_stock"] = int(max(accepted))
+                if mins and mins[0].resolved_value is not None:
+                    params_i["min_stock"] = int(mins[0].resolved_value)
+                    params_i["inclusive_min"] = mins[0].operator == ">="
+                elif accepted and not mins:
+                    params_i["min_stock"] = 1
+                if "max_stock" in params_i or "min_stock" in params_i:
+                    if "max_stock" not in params_i:
+                        params_i["max_stock"] = int(max(max(accepted) if accepted else 10, 1000))
+                    if "min_stock" not in params_i:
+                        params_i["min_stock"] = 1
+                    return ExecutableRuleSpec(rule_kind="inventory_cap", params=params_i)
 
         discount_ivs = [
             iv
@@ -452,6 +603,7 @@ class BoundaryDiscoveryEngine:
             and (iv.inferred_rate is not None or iv.inferred_fixed_amount is not None)
         ]
         if len(discount_ivs) >= 2 and all(iv.inferred_rate is not None for iv in discount_ivs):
+            ordered_d = sorted(discount_ivs, key=lambda x: x.lower_bound)
             tiers = [
                 {
                     "min_spend": (
@@ -460,18 +612,25 @@ class BoundaryDiscoveryEngine:
                         else round((iv.lower_bound + iv.upper_bound) / 2.0, 2)
                     ),
                     "rate": float(iv.inferred_rate or 0.0),
+                    "inclusive": iv.operator != ">",
                 }
-                for iv in sorted(discount_ivs, key=lambda x: x.lower_bound)
+                for iv in ordered_d
             ]
-            return ExecutableRuleSpec(rule_kind="tiered_discount", params={"tiers": tiers})
+            rnd_mode = ordered_d[0].rounding_mode
+            rnd_prec = ordered_d[0].rounding_precision
+            return ExecutableRuleSpec(
+                rule_kind="tiered_discount",
+                params={"tiers": tiers, "rounding": rnd_mode, "precision": rnd_prec},
+            )
 
         if len(discount_ivs) == 1:
             iv = discount_ivs[0]
             thr = iv.resolved_value if iv.resolved_value is not None else round(iv.upper_bound, 2)
-            params = {
+            params: dict[str, Any] = {
                 "min_spend": thr,
                 "inclusive": iv.operator != ">",
                 "rounding": iv.rounding_mode,
+                "precision": iv.rounding_precision,
             }
             if iv.inferred_fixed_amount is not None:
                 params["discount_amount"] = iv.inferred_fixed_amount
@@ -479,11 +638,25 @@ class BoundaryDiscoveryEngine:
                 params["rate"] = iv.inferred_rate
             return ExecutableRuleSpec(rule_kind="threshold_discount", params=params)
 
-        # Continuous rejection bounds (minimum / maximum)
-        accepted = [s for s in samples if s.regime[0] != "rejected"]
-        if intervals and accepted:
+        # General continuous or mixed two-sided/disjoint rejection bounds
+        if rej_ivs and accepted:
             clauses: list[str] = []
-            for iv in intervals:
+            if len(rej_ivs) >= 2 and len([i for i in rej_ivs if i.boundary_kind == "minimum"]) >= 2:
+                mins_c = [i for i in rej_ivs if i.boundary_kind == "minimum"]
+                maxs_c = [i for i in rej_ivs if i.boundary_kind in {"cap", "maximum"}]
+                if len(mins_c) == len(maxs_c):
+                    or_parts = [
+                        f"({a.field_name} {a.operator} {a.resolved_value} and "
+                        f"{b.field_name} {b.operator} {b.resolved_value})"
+                        for a, b in zip(mins_c, maxs_c, strict=True)
+                        if a.resolved_value is not None and b.resolved_value is not None
+                    ]
+                    if or_parts:
+                        return ExecutableRuleSpec(
+                            rule_kind="constraint_guard",
+                            expression=" or ".join(or_parts),
+                        )
+            for iv in rej_ivs:
                 b_val = iv.resolved_value if iv.resolved_value is not None else iv.lower_bound
                 if iv.operator in {">=", ">", "<=", "<"}:
                     clauses.append(f"{iv.field_name} {iv.operator} {b_val}")

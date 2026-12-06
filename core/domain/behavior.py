@@ -95,6 +95,7 @@ class IRUnknown(BaseModel):
         "policy_blocked",
         "indistinguishable_hypotheses",
         "stochastic_variance",
+        "unsupported_behavior",
     ]
     candidate_hypotheses: list[str] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
@@ -115,7 +116,9 @@ class IRBoundaryInterval(BaseModel):
     probes_used: int = 0
     inferred_rate: float | None = None
     inferred_fixed_amount: float | None = None
-    rounding_mode: str = "round_2dp"
+    rounding_mode: str = "round_half_even"
+    rounding_precision: int = 2
+    valid_intervals: list[list[float]] = Field(default_factory=list)
     evidence_refs: list[str] = Field(default_factory=list)
 
 
