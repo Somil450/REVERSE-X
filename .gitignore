@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Environments & Secrets
+.env
+.env.local
+*.db
+*.sqlite
+*.sqlite3
+
+# Node / Frontend
+node_modules/
+apps/dashboard/dist/
+apps/dashboard/.vite/
+
+# Generated & Runtime Artifacts
+generated_projects/*
+!generated_projects/.gitkeep
+artifacts/*
+!artifacts/.gitkeep
+benchmarks/results/*
+!benchmarks/results/.gitkeep
+*.log

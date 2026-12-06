@@ -1,0 +1,45 @@
+name: REVERSE-X CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  backend-quality-and-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v4
+        with:
+          python-version: "3.12"
+      - name: Install dependencies
+        run: uv pip install --system -e ".[dev]"
+      - name: Ruff lint & format check
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Mypy static type check
+        run: mypy core adapters apps
+      - name: Alembic migration smoke check
+        run: |
+          DATABASE_SYNC_URL=sqlite:///./ci_test.db alembic upgrade head
+          rm -f ci_test.db
+      - name: Pytest suite
+        run: pytest
+
+  dashboard-build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/dashboard
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install dependencies
+        run: npm install
+      - name: TypeScript check & Vite build
+        run: npm run build

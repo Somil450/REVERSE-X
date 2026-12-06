@@ -59,3 +59,58 @@ This file tracks verified stage-by-stage implementation progress, architecture d
 
 ### 8. Acceptance Criteria Verification
 - Complete architecture, requirements, threat model, benchmark plan, prior-art/research gap analysis, ADRs, and Mermaid diagrams (ER, Component, Sequence, LangGraph 17-node workflow, Job lifecycle) created and internally consistent across all 15 planned engineering stages. **GATE PASSED.**
+
+---
+
+## Stage 1 — Repository and Engineering Foundation
+
+- **Status:** COMPLETED (Acceptance Gate Passed)
+- **Date:** 2026-12-06
+
+### 1. Files Created
+- [pyproject.toml](pyproject.toml), [.env.example](.env.example), [.gitignore](.gitignore), [README.md](README.md), [alembic.ini](alembic.ini)
+- [docker-compose.yml](docker-compose.yml), [infrastructure/docker/Dockerfile.api](infrastructure/docker/Dockerfile.api), [infrastructure/docker/Dockerfile.dashboard](infrastructure/docker/Dockerfile.dashboard)
+- [.github/workflows/ci.yml](.github/workflows/ci.yml), [scripts/check.ps1](scripts/check.ps1)
+- [core/config.py](core/config.py), [core/exceptions.py](core/exceptions.py), [core/logging.py](core/logging.py)
+- [core/domain/models.py](core/domain/models.py), [core/interfaces/repositories.py](core/interfaces/repositories.py), [core/orchestration/state_machine.py](core/orchestration/state_machine.py)
+- [adapters/database/models.py](adapters/database/models.py), [adapters/database/session.py](adapters/database/session.py), [adapters/database/repositories.py](adapters/database/repositories.py)
+- [adapters/database/migrations/env.py](adapters/database/migrations/env.py), [adapters/database/migrations/script.py.mako](adapters/database/migrations/script.py.mako), [adapters/database/migrations/versions/20261206_0001_initial_foundation.py](adapters/database/migrations/versions/20261206_0001_initial_foundation.py)
+- [apps/api/main.py](apps/api/main.py), [apps/api/dependencies.py](apps/api/dependencies.py), [apps/api/routers/health.py](apps/api/routers/health.py), [apps/api/routers/projects.py](apps/api/routers/projects.py), [apps/api/routers/jobs.py](apps/api/routers/jobs.py)
+- [apps/dashboard/package.json](apps/dashboard/package.json), [apps/dashboard/tsconfig.json](apps/dashboard/tsconfig.json), [apps/dashboard/vite.config.ts](apps/dashboard/vite.config.ts), [apps/dashboard/index.html](apps/dashboard/index.html), [apps/dashboard/src/index.css](apps/dashboard/src/index.css), [apps/dashboard/src/main.tsx](apps/dashboard/src/main.tsx), [apps/dashboard/src/App.tsx](apps/dashboard/src/App.tsx), [apps/dashboard/src/vite-env.d.ts](apps/dashboard/src/vite-env.d.ts)
+- [tests/unit/test_config.py](tests/unit/test_config.py), [tests/unit/test_state_machine.py](tests/unit/test_state_machine.py), [tests/integration/test_api_foundation.py](tests/integration/test_api_foundation.py)
+
+### 2. Files Modified
+- [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
+
+### 3. Architecture Decisions
+- Enforced clean separation between `core/domain`, `core/interfaces`, `adapters/database`, and `apps/api` per ADR-001.
+- Added `JobStateMachine` (`core/orchestration/state_machine.py`) enforcing all 11 job lifecycle states (`CREATED` → `VALIDATING` → `EXPLORING` → `LEARNING` → `RECONSTRUCTING` → `VERIFYING` → `COMPLETED`, plus `FAILED`, `PAUSED`, `CANCELLED`, `NEEDS_REVIEW`) with persistent `JobEvent` audit trails.
+
+### 4. Technologies Used
+- Python 3.12.10, FastAPI 0.165.2, Pydantic 2.14.4, SQLAlchemy 2.1.10 (async + aiosqlite), Alembic 1.20.1, structlog 25.5.0, React 18, TypeScript 5.6, Vite 6.4.6, Tailwind CSS v4, Ruff 0.17.6, Mypy 1.20.2, Pytest 8.4.2, Hypothesis 6.170.29.
+
+### 5. Algorithms Implemented
+- Deterministic finite-state transition validator (`JobStateMachine`) with property-based verification across all 121 `(src, dst)` pairs.
+
+### 6. Tests Executed & Actual Results
+- `alembic upgrade head`: Passed (created `20261206_0001` tables on SQLite cleanly).
+- `ruff check .` & `ruff format --check .`: Passed (`All checks passed!`, `66 files already formatted`).
+- `mypy core adapters apps`: Passed (`Success: no issues found in 42 source files`).
+- `pytest`: **9 passed in 5.74s** (unit config/validation tests, Hypothesis property-based state machine tests, and FastAPI + SQLite CRUD/lifecycle integration tests).
+- `apps/dashboard` `npm run build` (`tsc -b && vite build`): Passed (`1572 modules transformed`, built in `2.45s`).
+
+### 7. Known Limitations (Stage 1)
+- Docker Compose configuration was authored and structured for PostgreSQL 16 + API + Dashboard, but `docker` is not installed locally so container runtime execution could not be verified on this host.
+- `apps/dashboard` currently provides the Stage 1 foundation UI (health, project registration, job creation/list); rich workspaces (React Flow, Monaco, Evidence/Verification) arrive in Stage 12.
+
+### 8. Commands Required to Run
+```powershell
+uv venv --python 3.12 .venv
+uv pip install --python .\.venv\Scripts\python.exe -e ".[dev]"
+.\.venv\Scripts\alembic.exe upgrade head
+.\.venv\Scripts\uvicorn.exe apps.api.main:app --reload --host 127.0.0.1 --port 8000
+cd apps/dashboard; npm install; npm run dev
+```
+
+### 9. Acceptance Criteria Verification
+- Project starts, `/health` and `/health/ready` verify DB connectivity, Alembic migrations execute cleanly, dashboard builds, and all lint/type/unit/integration tests pass. **GATE PASSED.**
