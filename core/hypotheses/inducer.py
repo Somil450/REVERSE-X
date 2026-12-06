@@ -250,10 +250,12 @@ def induce_hypotheses_from_observations(
         tested_states = set(allowed_states) | rejected_states
         for cand_st in (
             "DRAFT",
+            "QUEUED",
             "TODO",
             "HOLD",
             "IN_PROGRESS",
             "REVIEW",
+            "VERIFIED",
             "APPROVED",
             "DONE",
         ):

@@ -129,6 +129,64 @@ class DockerSandboxRunner:
             raise RuntimeError(
                 "Docker daemon/CLI is not installed on this host; cannot launch container sandbox."
             )
+        probe = subprocess.run(
+            ["docker", "info"], capture_output=True, text=True, timeout=5.0, check=False
+        )
+        if probe.returncode != 0:
+            raise RuntimeError(
+                f"Docker daemon is not reachable: {probe.stderr.strip() or 'unavailable'}"
+            )
+
+    def stop_container(self, name: str) -> None:
+        """Force-terminate and remove an isolated sandbox container."""
+        if not self.is_available():
+            return
+        subprocess.run(["docker", "rm", "-f", name], capture_output=True, check=False)
+
+    def run_isolated_command(
+        self,
+        *,
+        backend_dir: Path,
+        command: list[str],
+        name: str,
+        timeout_sec: float | None = None,
+    ) -> dict[str, Any]:
+        """Run a short command in hardened Docker container with timeout and forced cleanup."""
+        self.verify_available_or_raise()
+        scan = scan_directory(backend_dir)
+        if not scan.passed:
+            raise PolicyViolationError(
+                "Generated backend failed static AST safety scan before container launch",
+                details={"violations": scan.violations},
+            )
+        base_cmd = self.build_run_command(backend_dir=backend_dir, port=8001, name=name)
+        prefix = base_cmd[:-7]  # strip default uvicorn command trailing args
+        full_cmd = [*prefix, *command]
+        eff_timeout = timeout_sec if timeout_sec is not None else self._timeout
+        try:
+            proc = subprocess.run(
+                full_cmd, capture_output=True, text=True, timeout=eff_timeout, check=False
+            )
+            return {
+                "returncode": proc.returncode,
+                "stdout": proc.stdout,
+                "stderr": proc.stderr,
+                "timed_out": False,
+            }
+        except subprocess.TimeoutExpired as exc:
+            self.stop_container(name)
+            return {
+                "returncode": -1,
+                "stdout": (exc.stdout or b"").decode("utf-8", errors="replace")
+                if isinstance(exc.stdout, bytes)
+                else (exc.stdout or ""),
+                "stderr": (exc.stderr or b"").decode("utf-8", errors="replace")
+                if isinstance(exc.stderr, bytes)
+                else (exc.stderr or ""),
+                "timed_out": True,
+            }
+        finally:
+            self.stop_container(name)
 
 
 class IsolatedSandboxRunner:

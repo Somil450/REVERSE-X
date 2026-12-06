@@ -42,13 +42,22 @@ def _extract_rule_code(rule: IRRule) -> str | None:
         m_min = re.search(r"'min_spend':\s*([0-9.]+)", expr)
         m_amt = re.search(r"'discount_amount':\s*([0-9.]+)", expr)
         m_rate = re.search(r"'rate':\s*([0-9.]+)", expr)
+        m_inc = re.search(r"'inclusive':\s*(True|False)", expr)
+        m_rnd = re.search(r"'rounding':\s*'([^']+)'", expr)
         min_s = float(m_min.group(1)) if m_min else 100.0
         amt = float(m_amt.group(1)) if m_amt else 0.0
         rate = float(m_rate.group(1)) if m_rate else 0.0
+        cmp_op = ">" if (m_inc and m_inc.group(1) == "False") else ">="
+        floor_expr = (
+            "int((raw_d) * 100) / 100.0"
+            if (m_rnd and m_rnd.group(1) == "floor_2dp")
+            else "round(raw_d, 2)"
+        )
         return (
             f"    subtotal = float(payload.get('subtotal', payload.get('amount', 0.0)))\n"
-            f"    eligible = subtotal >= {min_s}\n"
-            f"    discount = round({amt} if {amt} > 0 else subtotal * {rate}, 2) if eligible else 0.0\n"
+            f"    eligible = subtotal {cmp_op} {min_s}\n"
+            f"    raw_d = {amt} if {amt} > 0 else subtotal * {rate}\n"
+            f"    discount = {floor_expr} if eligible else 0.0\n"
             f"    return {{'discount': discount, 'total': round(max(0.0, subtotal - discount), 2), 'eligible': eligible}}"
         )
     if expr.startswith("tiered_discount("):
@@ -62,13 +71,14 @@ def _extract_rule_code(rule: IRRule) -> str | None:
             f"    return {{'discount': discount, 'total': round(subtotal - discount, 2), 'eligible': rate > 0}}"
         )
     if expr.startswith("inventory_cap("):
+        m_min = re.search(r"'min_stock':\s*(\d+)", expr)
         m_cap = re.search(r"'max_stock':\s*(\d+)", expr)
+        min_s = int(m_min.group(1)) if m_min else 1
         cap = int(m_cap.group(1)) if m_cap else 10
         return (
             f"    qty = int(payload.get('qty', payload.get('quantity', 1)))\n"
-            f"    if qty < 1 or qty > {cap}:\n"
-            f"        raise HTTPException(status_code=409, detail='Requested quantity exceeds learned cap ({cap})')\n"
-            f"    return {{'accepted': True, 'qty': qty, 'max_stock': {cap}}}"
+            f"    if qty < {min_s} or qty > {cap}:\n"
+            f"        raise HTTPException(status_code=409, detail='Requested quantity outside learned range [{min_s}, {cap}]')"
         )
     if expr.startswith("flat_fee("):
         m_fee = re.search(r"'fee':\s*([0-9.]+)", expr)
@@ -197,13 +207,33 @@ class FastAPIBackendGenerator:
                 f"def {fn_name}(db: Session, payload: dict[str, Any], item_id: str | None = None) -> dict[str, Any]:"
             )
             custom_body = None
+            is_guard_only = False
             for r in ep_rules:
                 custom_body = _extract_rule_code(r)
                 if custom_body:
+                    is_guard_only = r.predicate_expr.startswith("inventory_cap(")
                     break
 
-            if custom_body:
+            if custom_body and not is_guard_only:
                 service_lines.append(custom_body)
+            elif custom_body and is_guard_only and ep.method == "POST":
+                service_lines.append(custom_body)
+                service_lines.append(
+                    f"    valid_cols = {{c.name for c in models.{orm_cls}.__table__.columns if c.name not in {{'id', 'created_at'}}}}"
+                )
+                service_lines.append(
+                    "    kwargs = {k: v for k, v in payload.items() if k in valid_cols}"
+                )
+                service_lines.append(f"    row = models.{orm_cls}(**kwargs)")
+                service_lines.append("    db.add(row)")
+                service_lines.append("    db.commit()")
+                service_lines.append("    db.refresh(row)")
+                service_lines.append(
+                    "    out = {c.name: getattr(row, c.name) for c in row.__table__.columns}"
+                )
+                service_lines.append("    out.update(payload)")
+                service_lines.append("    out['accepted'] = True")
+                service_lines.append("    return out")
             elif ep.method == "GET" and "{id}" in ep.path_template:
                 service_lines.append(
                     f"    row = db.get(models.{orm_cls}, int(item_id)) if item_id and item_id.isdigit() else None"

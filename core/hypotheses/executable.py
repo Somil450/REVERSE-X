@@ -2,6 +2,7 @@
 
 import ast
 import json
+import math
 import operator
 from collections.abc import Callable
 from typing import Any
@@ -108,12 +109,19 @@ def predict_rule_output(spec: ExecutableRuleSpec, inputs: dict[str, Any]) -> dic
     if spec.rule_kind == "threshold_discount":
         subtotal = float(inputs.get("subtotal", inputs.get("amount", 0.0)))
         min_spend = float(p.get("min_spend", 0.0))
+        inclusive = bool(p.get("inclusive", True))
         discount_amt = float(p.get("discount_amount", 0.0))
         rate = float(p.get("rate", 0.0))
-        eligible = subtotal >= min_spend
-        discount = (
-            round(discount_amt if discount_amt > 0 else subtotal * rate, 2) if eligible else 0.0
-        )
+        rounding_mode = str(p.get("rounding", "round_2dp"))
+        eligible = (subtotal >= min_spend) if inclusive else (subtotal > min_spend)
+        if not eligible:
+            discount = 0.0
+        else:
+            raw_d = discount_amt if discount_amt > 0 else subtotal * rate
+            if rounding_mode == "floor_2dp":
+                discount = math.floor(raw_d * 100.0) / 100.0
+            else:
+                discount = round(raw_d, 2)
         return {
             "discount": discount,
             "total": round(max(0.0, subtotal - discount), 2),
@@ -133,8 +141,10 @@ def predict_rule_output(spec: ExecutableRuleSpec, inputs: dict[str, Any]) -> dic
 
     if spec.rule_kind == "inventory_cap":
         qty = int(inputs.get("qty", inputs.get("quantity", 1)))
+        min_stock = int(p.get("min_stock", 1))
         stock = int(p.get("max_stock", 10))
-        accepted = 1 <= qty <= stock
+        inclusive_max = bool(p.get("inclusive", True))
+        accepted = (min_stock <= qty <= stock) if inclusive_max else (min_stock <= qty < stock)
         return {"accepted": accepted, "status_code": 200 if accepted else 409}
 
     if spec.rule_kind == "state_guard":

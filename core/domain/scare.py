@@ -74,6 +74,8 @@ class CandidateExperiment(BaseModel):
     estimated_cost: float = Field(default=1.0, ge=0.0)
     estimated_time_sec: float = Field(default=0.2, ge=0.0)
     is_safe: bool = True
+    precondition_state: str | None = None
+    result_state: str | None = None
     generated_by: Literal["template", "z3_distinguisher", "boundary_scan"] = "template"
 
 
@@ -114,6 +116,9 @@ class SCAREConfig(BaseModel):
     adaptive_semantic: bool = True
     alpha_cost: float = Field(default=0.1, ge=0.0)
     beta_time: float = Field(default=0.1, ge=0.0)
+    state_reset_cost: float = Field(default=0.5, ge=0.0)
+    lookahead_depth: int = Field(default=1, ge=1, le=2)
+    enable_dynamic_expansion: bool = True
     stochastic_noise_epsilon: float = Field(default=0.05, ge=0.0, le=0.4)
     min_info_gain_threshold: float = Field(default=1e-4, ge=0.0)
     max_contradictions_before_prune: int = Field(default=1, ge=1)

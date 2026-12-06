@@ -22,6 +22,7 @@ from core.hypotheses.executable import (
     output_matches_prediction,
     predict_rule_output,
 )
+from core.hypotheses.inducer import induce_hypotheses_from_observations
 from core.learning.constraint_solver import Z3DistinguishingSolver
 from core.security.policy import SecurityPolicyEngine
 
@@ -51,12 +52,15 @@ class SCAREEngine:
         initial_candidates: list[CandidateExperiment],
         execute_probe: ProbeExecutor,
         behavioral_ir: BehavioralIR | None = None,
+        seed_observations: list[dict[str, Any]] | None = None,
     ) -> SCAREResult:
         """Run active learning until convergence, indistinguishability, or budget limit."""
         pool = [h.model_copy(deep=True) for h in hypotheses]
         candidates = list(initial_candidates)
         executed_keys: set[str] = set()
         history: list[ExperimentOutcome] = []
+        observations: list[dict[str, Any]] = list(seed_observations or [])
+        current_state: str | None = None
 
         initial_entropy = shannon_entropy([h.weight for h in pool if h.weight > 0])
         stopping_reason = StoppingReason.BUDGET_EXHAUSTED
@@ -65,7 +69,19 @@ class SCAREEngine:
             surviving = [
                 h for h in pool if h.status in {HypothesisStatus.ACTIVE, HypothesisStatus.SURVIVING}
             ]
-            if len(surviving) <= 1:
+            if not surviving and self._config.enable_dynamic_expansion and observations:
+                expanded = induce_hypotheses_from_observations(
+                    rule_target=rule_target, observations=observations
+                )
+                if expanded:
+                    for eh in expanded:
+                        eh.weight = 1.0 / len(expanded)
+                    pool.extend(expanded)
+                    surviving = list(expanded)
+
+            if len(surviving) <= 1 and not (
+                len(surviving) == 0 and self._config.enable_dynamic_expansion and observations
+            ):
                 stopping_reason = StoppingReason.HYPOTHESES_CONVERGED
                 break
 
@@ -89,7 +105,9 @@ class SCAREEngine:
                 stopping_reason = StoppingReason.ACTION_SPACE_EXHAUSTED
                 break
 
-            selection = self._selector.select_best(unseen_candidates, surviving)
+            selection = self._selector.select_best(
+                unseen_candidates, surviving, current_state=current_state
+            )
             if selection is None:
                 stopping_reason = StoppingReason.REQUIRES_HUMAN_AUTHORIZATION
                 break
@@ -108,6 +126,17 @@ class SCAREEngine:
 
             observed_output, status_code = await execute_probe(chosen_exp)
             obs_key = canonical_outcome_key(observed_output)
+            observations.append(
+                {
+                    "inputs": chosen_exp.inputs,
+                    "output": observed_output,
+                    "status_code": status_code,
+                }
+            )
+            if chosen_exp.result_state:
+                current_state = chosen_exp.result_state
+            elif chosen_exp.precondition_state:
+                current_state = chosen_exp.precondition_state
 
             ev_rec = self._evidence.record(
                 job_id=job_id,
@@ -166,6 +195,19 @@ class SCAREEngine:
             )
 
             if len(rem_surviving) <= 1:
+                if (
+                    len(rem_surviving) == 0
+                    and self._config.enable_dynamic_expansion
+                    and observations
+                ):
+                    expanded = induce_hypotheses_from_observations(
+                        rule_target=rule_target, observations=observations
+                    )
+                    if len(expanded) > 1:
+                        for eh in expanded:
+                            eh.weight = 1.0 / len(expanded)
+                        pool.extend(expanded)
+                        continue
                 stopping_reason = StoppingReason.HYPOTHESES_CONVERGED
                 break
 

@@ -36,6 +36,7 @@ from core.hypotheses.executable import (
 from core.hypotheses.generator import HypothesisGenerator
 from core.interfaces.browser import BrowserDriver
 from core.interfaces.llm import LLMProvider
+from core.learning.boundary_discovery import BoundaryDiscoveryEngine
 from core.learning.constraint_solver import Z3DistinguishingSolver
 from core.logging import get_logger
 from core.network.correlator import NetworkIntelligenceEngine
@@ -575,17 +576,61 @@ class ReverseXWorkflowRunner:
             domain_hint=domain_hint,
             observations=observations,
         )
-        # Generate candidate experiments spanning boundary numeric values when an API is present
+        # Generate schema-matched candidate experiments from observed request fields
         candidates = list(state.get("candidate_experiments", []))
         if not candidates and any(ep.method == "POST" for ep in net_report.endpoints):
-            for v in (1, 10, 25, 60, 120):
-                candidates.append(
-                    CandidateExperiment(
-                        target_endpoint_or_control=rule_target,
-                        method="POST",
-                        inputs={"subtotal": v, "qty": max(1, int(v // 10))},
-                    ).model_dump(mode="json")
-                )
+            sample_body: dict[str, Any] = {}
+            for ob in observations:
+                if isinstance(ob.get("inputs"), dict) and ob["inputs"]:
+                    sample_body = dict(ob["inputs"])
+                    break
+            keys = set(sample_body.keys())
+            if "current_state" in keys:
+                for st_val in (
+                    "DRAFT",
+                    "QUEUED",
+                    "TODO",
+                    "IN_PROGRESS",
+                    "REVIEW",
+                    "VERIFIED",
+                    "APPROVED",
+                    "DONE",
+                    "CANCELLED",
+                ):
+                    candidates.append(
+                        CandidateExperiment(
+                            target_endpoint_or_control=rule_target,
+                            method="POST",
+                            inputs={**sample_body, "current_state": st_val},
+                        ).model_dump(mode="json")
+                    )
+            elif "qty" in keys and "subtotal" not in keys and "amount" not in keys:
+                for q_val in (1, 3, 5, 8, 12, 18, 25):
+                    candidates.append(
+                        CandidateExperiment(
+                            target_endpoint_or_control=rule_target,
+                            method="POST",
+                            inputs={**sample_body, "qty": q_val},
+                        ).model_dump(mode="json")
+                    )
+            elif "amount" in keys and "subtotal" not in keys:
+                for a_val in (5, 25, 60, 120, 220):
+                    candidates.append(
+                        CandidateExperiment(
+                            target_endpoint_or_control=rule_target,
+                            method="POST",
+                            inputs={**sample_body, "amount": float(a_val)},
+                        ).model_dump(mode="json")
+                    )
+            else:
+                for v in (1, 10, 25, 60, 120):
+                    candidates.append(
+                        CandidateExperiment(
+                            target_endpoint_or_control=rule_target,
+                            method="POST",
+                            inputs={**sample_body, "subtotal": v, "qty": max(1, int(v // 10))},
+                        ).model_dump(mode="json")
+                    )
         return {
             **cp,
             "hypotheses": [h.model_dump(mode="json") for h in hyps],
@@ -611,6 +656,9 @@ class ReverseXWorkflowRunner:
             surviving[0], surviving[1], endpoint=state.get("rule_target", state["target_url"])
         )
         if z3_exp is not None:
+            if candidates and isinstance(candidates[0].inputs, dict):
+                merged = {**candidates[0].inputs, **z3_exp.inputs}
+                z3_exp = z3_exp.model_copy(update={"inputs": merged})
             candidates.append(z3_exp)
 
         executed = set(state.get("executed_experiment_keys", []))
@@ -710,20 +758,306 @@ class ReverseXWorkflowRunner:
             from core.domain.behavior import IRRule
 
             best = surviving[0]
+            rule_spec = best.rule_spec
+            rule_name = best.name
+            rule_desc = best.description
+
+            # Stage 1: Numerical boundary refinement over live HTTP target when applicable
+            ep_part = (
+                best.rule_target.split(" ", 1)[-1] if " " in best.rule_target else best.rule_target
+            )
+            ep_method = best.rule_target.split(" ", 1)[0] if " " in best.rule_target else "POST"
+            if (
+                self._synthesis_hook is None
+                and ep_part.startswith("/")
+                and state["target_url"].startswith(("http://", "https://"))
+                and rule_spec.rule_kind
+                in {
+                    "threshold_discount",
+                    "tiered_discount",
+                    "percentage_discount",
+                    "inventory_cap",
+                }
+            ):
+                net_report_cur = NetworkIntelligenceReport.model_validate(
+                    state.get("network_report") or {}
+                )
+                is_int = rule_spec.rule_kind == "inventory_cap"
+                axis_candidates = ("qty", "quantity") if is_int else ("subtotal", "amount")
+                axis_name = "qty" if is_int else "subtotal"
+                seed_pts: list[tuple[float, dict[str, Any], int]] = []
+
+                for ev in net_report_cur.events:
+                    if f"{ev.method} {ev.normalized_path}" == best.rule_target and isinstance(
+                        ev.request_body, dict
+                    ):
+                        for k in axis_candidates:
+                            if isinstance(ev.request_body.get(k), (int, float)):
+                                axis_name = k
+                                out_d = (
+                                    ev.response_body if isinstance(ev.response_body, dict) else {}
+                                )
+                                seed_pts.append(
+                                    (float(ev.request_body[k]), out_d, int(ev.status_code))
+                                )
+                                break
+                for item in state.get("experiment_history", []):
+                    ed = item.get("experiment", {})
+                    if ed.get("target_endpoint_or_control") == best.rule_target and isinstance(
+                        ed.get("inputs"), dict
+                    ):
+                        for k in axis_candidates:
+                            if isinstance(ed["inputs"].get(k), (int, float)):
+                                axis_name = k
+                                od = item.get("observed_output", {})
+                                st = int(
+                                    od.get("status_code", item.get("status_code", 200))
+                                    if isinstance(od, dict)
+                                    else item.get("status_code", 200)
+                                )
+                                seed_pts.append(
+                                    (
+                                        float(ed["inputs"][k]),
+                                        od if isinstance(od, dict) else {},
+                                        st,
+                                    )
+                                )
+                                break
+
+                if len(seed_pts) >= 2:
+                    policy_eng = self._get_policy(state)
+                    probe_url = f"{state['target_url'].rstrip('/')}{ep_part}"
+                    matching_body = next(
+                        (
+                            ev.request_body
+                            for ev in net_report_cur.events
+                            if f"{ev.method} {ev.normalized_path}" == best.rule_target
+                            and isinstance(ev.request_body, dict)
+                        ),
+                        {},
+                    )
+                    base_inputs = {k: v for k, v in matching_body.items() if k != axis_name}
+
+                    async def _num_probe(x_val: float) -> tuple[dict[str, Any], int]:
+                        payload = {**base_inputs, axis_name: int(x_val) if is_int else x_val}
+                        try:
+                            resp = await safe_http_request(
+                                policy=policy_eng,
+                                method=ep_method,
+                                url=probe_url,
+                                json_body=payload,
+                            )
+                            try:
+                                parsed = resp.json()
+                                body = parsed if isinstance(parsed, dict) else {"data": parsed}
+                            except ValueError:
+                                body = {"text": resp.text[:200]}
+                            return body, resp.status_code
+                        except Exception as exc:
+                            return {"error": str(exc), "status_code": 500}, 500
+
+                    bd_engine = BoundaryDiscoveryEngine()
+                    intervals, bd_unknowns, samples = await bd_engine.discover_from_observations(
+                        field_name=axis_name,
+                        target_endpoint=best.rule_target,
+                        initial_observations=seed_pts,
+                        probe_fn=_num_probe,
+                        is_integer=is_int,
+                        total_budget=max(14, policy_eng.policy.max_experiments * 2),
+                    )
+                    if intervals:
+                        ir.boundary_intervals = intervals
+                    for u in bd_unknowns:
+                        ir.unknowns.append(u)
+                    refined_spec = bd_engine.build_rule_spec_from_intervals(
+                        intervals=intervals, samples=samples, is_integer=is_int
+                    )
+                    if refined_spec is not None:
+                        rule_spec = refined_spec
+                        rule_name = f"Boundary-refined {refined_spec.rule_kind}"
+                        rule_desc = (
+                            f"Refined via adaptive binary search & Z3 intervals "
+                            f"({len(intervals)} boundary interval(s))"
+                        )
+
             ir.rules = [r for r in ir.rules if r.target_endpoint != best.rule_target]
             ir.rules.append(
                 IRRule(
-                    name=best.name,
+                    name=rule_name,
                     category="business_logic",
-                    description=best.description,
-                    predicate_expr=best.rule_spec.expression
-                    or f"{best.rule_spec.rule_kind}({best.rule_spec.params})",
+                    description=rule_desc,
+                    predicate_expr=rule_spec.expression
+                    or f"{rule_spec.rule_kind}({rule_spec.params})",
                     target_endpoint=best.rule_target,
                     epistemic_status=EpistemicStatus.INFERRED,
                     confidence_basis=f"scare_weight={best.weight:.3f}",
                     evidence_refs=list(best.evidence_refs),
                 )
             )
+
+        # Stage 4 multi-endpoint support: infer rules & boundaries for secondary POST endpoints
+        if self._synthesis_hook is None and state["target_url"].startswith(("http://", "https://")):
+            net_report_cur = NetworkIntelligenceReport.model_validate(
+                state.get("network_report") or {}
+            )
+            policy_eng = self._get_policy(state)
+            already_targeted = {
+                r.target_endpoint
+                for r in ir.rules
+                if r.target_endpoint
+                and r.predicate_expr.startswith(
+                    (
+                        "threshold_discount(",
+                        "tiered_discount(",
+                        "percentage_discount(",
+                        "inventory_cap(",
+                        "state_guard(",
+                        "flat_fee(",
+                    )
+                )
+            }
+            for ep in net_report_cur.endpoints:
+                sig2 = f"{ep.method} {ep.path_template}"
+                if (
+                    ep.method != "POST"
+                    or sig2 in already_targeted
+                    or "{id}" in ep.path_template
+                    or not ep.path_template.startswith("/")
+                ):
+                    continue
+                ep_events = [
+                    ev
+                    for ev in net_report_cur.events
+                    if f"{ev.method} {ev.normalized_path}" == sig2
+                    and isinstance(ev.request_body, dict)
+                ]
+                if not ep_events:
+                    continue
+                sample_req = dict(ep_events[0].request_body or {})
+                probe_url = f"{state['target_url'].rstrip('/')}{ep.path_template}"
+
+                async def _probe_sec(
+                    payload: dict[str, Any],
+                    p_url: str = probe_url,
+                ) -> tuple[dict[str, Any], int]:
+                    try:
+                        resp = await safe_http_request(
+                            policy=policy_eng, method="POST", url=p_url, json_body=payload
+                        )
+                        try:
+                            parsed = resp.json()
+                            b = parsed if isinstance(parsed, dict) else {"data": parsed}
+                        except ValueError:
+                            b = {"text": resp.text[:200]}
+                        return b, resp.status_code
+                    except Exception as exc:
+                        return {"error": str(exc), "status_code": 500}, 500
+
+                # Case A: Numeric discount or integer quantity endpoint
+                is_disc = any(k in sample_req for k in ("subtotal", "amount")) and any(
+                    isinstance(ev.response_body, dict) and "discount" in ev.response_body
+                    for ev in ep_events
+                )
+                is_qty_cap = "qty" in sample_req and not is_disc
+                if is_disc or is_qty_cap:
+                    ax = (
+                        "qty"
+                        if is_qty_cap
+                        else ("subtotal" if "subtotal" in sample_req else "amount")
+                    )
+                    base_in = {k: v for k, v in sample_req.items() if k != ax}
+                    sec_obs: list[tuple[float, dict[str, Any], int]] = []
+                    spans = (1, 5, 10, 20) if is_qty_cap else (10.0, 60.0, 150.0, 250.0)
+                    for v in spans:
+                        out_s, st_s = await _probe_sec({**base_in, ax: v})
+                        if st_s != 422:
+                            sec_obs.append((float(v), out_s, st_s))
+                    if len(sec_obs) >= 2:
+                        bd = BoundaryDiscoveryEngine()
+
+                        async def _sec_num(
+                            xv: float,
+                            bi: dict[str, Any] = base_in,
+                            ak: str = ax,
+                            qi: bool = is_qty_cap,
+                            fn: Callable[
+                                [dict[str, Any]], Awaitable[tuple[dict[str, Any], int]]
+                            ] = _probe_sec,
+                        ) -> tuple[dict[str, Any], int]:
+                            return await fn({**bi, ak: int(xv) if qi else xv})
+
+                        ivs, bunks, samps = await bd.discover_from_observations(
+                            field_name=ax,
+                            target_endpoint=sig2,
+                            initial_observations=sec_obs,
+                            probe_fn=_sec_num,
+                            is_integer=is_qty_cap,
+                            total_budget=14,
+                        )
+                        ir.boundary_intervals.extend(ivs)
+                        ir.unknowns.extend(bunks)
+                        spec2 = bd.build_rule_spec_from_intervals(
+                            intervals=ivs, samples=samps, is_integer=is_qty_cap
+                        )
+                        if spec2 is not None:
+                            from core.domain.behavior import IRRule
+
+                            ir.rules = [r for r in ir.rules if r.target_endpoint != sig2]
+                            ir.rules.append(
+                                IRRule(
+                                    name=f"Secondary-endpoint {spec2.rule_kind}",
+                                    category="business_logic",
+                                    description=f"Inferred multi-endpoint rule on {sig2}",
+                                    predicate_expr=spec2.expression
+                                    or f"{spec2.rule_kind}({spec2.params})",
+                                    target_endpoint=sig2,
+                                    epistemic_status=EpistemicStatus.INFERRED,
+                                    confidence_basis=f"boundary_intervals={len(ivs)}",
+                                )
+                            )
+
+                # Case B: Workflow state transition endpoint
+                elif "current_state" in sample_req:
+                    from core.hypotheses.inducer import induce_hypotheses_from_observations
+
+                    st_obs: list[dict[str, Any]] = []
+                    for ev in ep_events:
+                        st_obs.append(
+                            {
+                                "inputs": ev.request_body,
+                                "output": ev.response_body or {},
+                                "status_code": ev.status_code,
+                            }
+                        )
+                    for st_cand in ("DRAFT", "QUEUED", "TODO", "VERIFIED", "IN_PROGRESS", "DONE"):
+                        out_c, st_c = await _probe_sec({**sample_req, "current_state": st_cand})
+                        st_obs.append(
+                            {
+                                "inputs": {**sample_req, "current_state": st_cand},
+                                "output": out_c,
+                                "status_code": st_c,
+                            }
+                        )
+                    st_hyps = induce_hypotheses_from_observations(
+                        rule_target=sig2, observations=st_obs
+                    )
+                    if st_hyps:
+                        from core.domain.behavior import IRRule
+
+                        ir.rules = [r for r in ir.rules if r.target_endpoint != sig2]
+                        ir.rules.append(
+                            IRRule(
+                                name=st_hyps[0].name,
+                                category="state_guard",
+                                description=st_hyps[0].description,
+                                predicate_expr=(
+                                    f"{st_hyps[0].rule_spec.rule_kind}({st_hyps[0].rule_spec.params})"
+                                ),
+                                target_endpoint=sig2,
+                                epistemic_status=EpistemicStatus.INFERRED,
+                                confidence_basis="multi_endpoint_state_probe",
+                            )
+                        )
         if self._synthesis_hook is not None:
             artifacts = await self._synthesis_hook(ir, dict(state))
         else:
@@ -793,8 +1127,29 @@ class ReverseXWorkflowRunner:
                                 payload=exp_d["inputs"],
                             )
                         )
+                for iv in ir.boundary_intervals:
+                    ep_t = iv.target_endpoint
+                    ep_m = ep_t.split(" ", 1)[0] if " " in ep_t else "POST"
+                    ep_p = ep_t.split(" ", 1)[-1] if " " in ep_t else ep_t
+                    if ep_p.startswith("/"):
+                        comp = next(
+                            (
+                                dict(ev.request_body)
+                                for ev in net_report.events
+                                if f"{ev.method} {ev.normalized_path}" == ep_t
+                                and isinstance(ev.request_body, dict)
+                            ),
+                            {},
+                        )
+                        b_inputs = BoundaryDiscoveryEngine.generate_boundary_verification_inputs(
+                            [iv], is_integer=(iv.boundary_kind == "cap")
+                        )
+                        for b_pay in b_inputs:
+                            steps.append(
+                                TraceStep(method=ep_m, path=ep_p, payload={**comp, **b_pay})
+                            )
                 if steps:
-                    traces = [DifferentialTrace(name="observed_api_regression", steps=steps[:12])]
+                    traces = [DifferentialTrace(name="observed_api_regression", steps=steps[:24])]
 
             proj_dir = state.get("generated_artifacts", {}).get("project_dir")
             if traces and proj_dir:

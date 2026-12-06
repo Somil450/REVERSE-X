@@ -162,6 +162,33 @@ npm run dev
 """
         (project_dir / "README.md").write_text(readme, encoding="utf-8")
 
+        tests_dir = project_dir / "tests"
+        tests_dir.mkdir(parents=True, exist_ok=True)
+        test_lines = [
+            '"""Generated smoke & contract tests for the reconstructed FastAPI backend."""',
+            "",
+            "import sys",
+            "from pathlib import Path",
+            "from fastapi.testclient import TestClient",
+            "",
+            "sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'backend'))",
+            "from main import app  # noqa: E402",
+            "",
+            "",
+            "def test_generated_health_and_routes() -> None:",
+            "    with TestClient(app) as client:",
+            "        h = client.get('/health')",
+            "        assert h.status_code == 200",
+        ]
+        for ep in network_report.endpoints[:8]:
+            if ep.method == "GET" and "{" not in ep.path_template:
+                test_lines.append(
+                    f"        assert client.get('{ep.path_template}').status_code in {{200, 404}}"
+                )
+        (tests_dir / "test_generated_api.py").write_text(
+            "\n".join(test_lines) + "\n", encoding="utf-8"
+        )
+
         self._artifacts_root.mkdir(parents=True, exist_ok=True)
         archive_base = self._artifacts_root / f"{ir.project_id}_{ir.job_id}"
         archive_path = shutil.make_archive(str(archive_base), "zip", root_dir=project_dir)

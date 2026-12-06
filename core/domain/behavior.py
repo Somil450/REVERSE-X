@@ -100,6 +100,25 @@ class IRUnknown(BaseModel):
     evidence_refs: list[str] = Field(default_factory=list)
 
 
+class IRBoundaryInterval(BaseModel):
+    """Uncertainty interval or resolved boundary discovered for a numeric rule/constraint."""
+
+    field_name: str
+    target_endpoint: str
+    boundary_kind: Literal["threshold", "minimum", "maximum", "cap", "piecewise_tier"]
+    lower_bound: float
+    upper_bound: float
+    operator: Literal[">=", ">", "<=", "<", "unresolved"] = "unresolved"
+    resolved_value: float | None = None
+    resolved_exact: bool = False
+    resolution_tolerance: float = 0.05
+    probes_used: int = 0
+    inferred_rate: float | None = None
+    inferred_fixed_amount: float | None = None
+    rounding_mode: str = "round_2dp"
+    evidence_refs: list[str] = Field(default_factory=list)
+
+
 class BehavioralIR(BaseModel):
     """Canonical target-independent behavioral model of an investigated application."""
 
@@ -112,6 +131,7 @@ class BehavioralIR(BaseModel):
     entities: list[IREntity] = Field(default_factory=list)
     rules: list[IRRule] = Field(default_factory=list)
     dependencies: list[IRDependency] = Field(default_factory=list)
+    boundary_intervals: list[IRBoundaryInterval] = Field(default_factory=list)
     unknowns: list[IRUnknown] = Field(default_factory=list)
     aalpy_dot: str | None = None
     metadata: dict[str, Any] = Field(default_factory=dict)
