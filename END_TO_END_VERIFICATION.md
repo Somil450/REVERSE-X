@@ -1,45 +1,21 @@
-# End-to-End Verification Report (Stage F)
+# End-to-End Verification Report (Stages 1, 4 & F)
 
-This report documents the independent end-to-end reconstruction test in [`tests/integration/test_e2e_unseen_reconstruction.py`](file:///c:/Users/anand/REVERSE-X/tests/integration/test_e2e_unseen_reconstruction.py), verifying autonomous discovery through standalone post-shutdown execution.
+This report summarizes real black-box reconstruction tests where REVERSE-X received **strictly an authorized target URL and `ScopePolicy`**, with zero access to original source code, private SQLite schemas, or ground-truth rule formulas.
 
-## 1. Unseen Target Application Under Test
+## 1. Single-Target Exact Boundary Reconstruction (`Apex Freight Portal`)
 
-- **Target Name:** Apex Freight Portal (`_create_unseen_freight_app`)
-- **Authoring Isolation:** Authored strictly inside the verification fixture with zero references, imports, or templates in `core/`, `adapters/`, `apps/`, or `benchmarks/`.
-- **Architecture:** Live Uvicorn HTTP server serving HTML/JS frontend (`/` with `<input>` + `<button>` fetch to `/api/freight/quote`, plus `/policy` navigation route) and FastAPI JSON REST routes (`GET /api/freight/ping`, `POST /api/freight/quote`).
-- **Hidden Backend Logic:** Orders with `subtotal >= 65.0` receive a `16%` (`0.16`) volume discount; orders `< 65.0` receive `0.0`.
-- **Information Provided to REVERSE-X:** Only `target_url` (`http://127.0.0.1:<ephemeral_port>`) and `ScopePolicy` (`allowed_domains=["127.0.0.1"]`, `allow_local_benchmark=True`, `max_pages=5`, `max_actions=6`, `max_experiments=8`, `max_repair_iterations=2`).
+- **Test:** [`tests/integration/test_e2e_unseen_reconstruction.py`](file:///c:/Users/anand/REVERSE-X/tests/integration/test_e2e_unseen_reconstruction.py) (`PASSED`)
+- **Hidden Target Rule:** `subtotal >= 65.0` (inclusive) $\to$ `16%` discount (`round_2dp`).
+- **Observed Telemetry:** `43` LangGraph nodes executed, `2` Playwright pages crawled (`/`, `/policy`), `2` HTTP LLM calls (`180` tokens), `5` SCARE probes + Stage 1 binary/Z3 boundary refinement, `12/12` differential traces passed (`match_rate = 1.0`).
+- **Learned Rule:** `threshold_discount({'min_spend': 65.0, 'inclusive': True, 'rounding': 'round_2dp', 'rate': 0.16})`.
+- **Post-Shutdown Verification:** Original Uvicorn server terminated (`httpx.HTTPError` verified); standalone reconstructed backend passed `subtotal = 20.0` (`0.0`), `62.0` (`0.0` — proving prior `61.0` defect fixed), `64.99` (`0.0`), `65.0` (`10.4`), and `120.0` (`19.2`).
 
-## 2. Observed Execution Telemetry
+## 2. Three Independent Complex Unseen Applications (Stage 4)
 
-Recorded from pytest execution of `test_stage_f_unseen_e2e_reconstruction_and_shutdown_independence`:
+Verified in [`tests/integration/test_stage4_complex_reconstruction.py`](file:///c:/Users/anand/REVERSE-X/tests/integration/test_stage4_complex_reconstruction.py) (`PASSED` end-to-end):
 
-| Pipeline Metric | Observed Result |
-| :--- | :--- |
-| **Final Job Status** | `COMPLETED` |
-| **LangGraph Nodes Executed** | `33` nodes across durable execution trace |
-| **Pages Crawled (Playwright)** | `2` (`/`, `/policy`) |
-| **Endpoints Discovered** | `["/api/freight/quote"]` via live browser network capture |
-| **LLM Calls / Token Usage** | `2` OpenAI-compatible HTTP calls (`180` tokens consumed) |
-| **SCARE Active Probes** | `3` interactions (entropy reduced `4.1699` $\to$ `0.0` bits, including Z3 probe `subtotal=75.0`) |
-| **Learned Business Rule** | `threshold_discount({'min_spend': 61.0, 'rate': 0.16})` |
-| **Differential Verification** | `5 / 5` traces passed (`match_rate = 1.0`, zero repair retries required) |
-| **AST Static Code Scan** | Passed (`scan_directory(backend_dir).passed == True`) |
-
-### Note on Black-Box Epistemic Fidelity
-Because black-box probing observed `0.0` discount at `subtotal = 60.0` and `16%` discount at `subtotal = 75.0` (without sampling `62..64`), REVERSE-X inferred `min_spend = 61.0` (`INFERRED`) rather than fabricating exact knowledge of `65.0`. This demonstrates principled boundary uncertainty reporting (`EVIDENCE_REPORT.md` / `LIMITATIONS.md`).
-
-## 3. Exported Standalone Artifacts Verified
-
-The downloaded ZIP archive from `GET /api/v1/jobs/{job_id}/export` contained:
-- `backend/main.py`, `backend/routes.py`, `backend/services.py`, `backend/models.py`, `backend/database.py`, `backend/er_diagram.md`
-- `frontend/src/App.tsx`, `frontend/package.json`
-- `behavioral_ir.json`, `openapi.json`, `docker-compose.yml`, `EVIDENCE_REPORT.md`, `LIMITATIONS.md`, `README.md`
-
-## 4. Original Shutdown & Standalone Execution Check
-
-1. **Original Target Shutdown:** `server.should_exit = True` + thread join; subsequent `httpx.get("http://127.0.0.1:<port>/api/freight/ping")` failed with `httpx.HTTPError`, confirming zero request forwarding to the original server is possible.
-2. **Standalone Sandbox Boot:** Exported `backend/` launched cleanly via `IsolatedSandboxRunner().run_backend(backend_dir)`:
-   - `GET /health` $\to$ `200 OK`
-   - `POST /api/freight/quote` with `{"subtotal": 20.0}` $\to$ `discount=0.0`, `total=20.0`
-   - `POST /api/freight/quote` with `{"subtotal": 120.0}` $\to$ `discount=19.2`, `total=100.8`, `eligible=True`
+| Application | Complexity Scope | Endpoints Discovered | Learned Rules & Boundaries | Generated Artifact Checks | Post-Shutdown Standalone Tests |
+| :--- | :--- | :---: | :--- | :--- | :--- |
+| **`ShopVault`** | Multi-endpoint shopping & persistent inventory store | `3` (`/api/cart/quote`, `POST /api/cart/items`, `GET /api/cart/items`) | `threshold_discount(min_spend=85.0, inclusive=True, rate=0.14)`, `inventory_cap(max_stock=7)` | Complete ZIP (`backend/`, `frontend/`, `models.py`, `er_diagram.md`, `docker-compose.yml`, `tests/test_generated_api.py`), AST scan passed, generated pytest passed | Verified `84.99 -> eligible=False`, `85.0 -> discount=11.9, eligible=True`, `POST /api/cart/items` persisted to isolated SQLite and read via `GET /api/cart/items`. |
+| **`CorpLedger`** | Private relational SQLite (`depts -> claims`) + exclusive threshold rebate | `3` (`/api/approvals/evaluate`, `POST /api/claims`, `GET /api/claims`) | `'dept_id' in payload and 'role' in payload and 'subtotal' in payload`, `threshold_discount(min_spend=112.0, inclusive=False, rate=0.12)` | Complete ZIP, AST scan passed, generated pytest passed | Verified **exclusive** edge `112.0 -> False` vs `112.01 -> True`, plus independent `POST/GET /api/claims` SQLite persistence. |
+| **`DispatchFlow`** | Multi-step state transitions & async `asyncio.Queue` background worker | `3` (`/api/workflow/advance`, `POST /api/events`, `GET /api/events`) | `state_guard(allowed_from=['QUEUED', 'VERIFIED'], next_state='DISPATCHED')`, `'topic' in payload` | Complete ZIP, AST scan passed, generated pytest passed | Verified `QUEUED -> DISPATCHED (200)`, `VERIFIED -> DISPATCHED (200)`, `DRAFT -> 409`, and standalone `POST /api/events` execution. |

@@ -283,3 +283,19 @@ cd apps/dashboard; npm install; npm run dev
 - `apps/dashboard` `npm run build`: Passed (`2026 modules transformed`, built in `5.18s`)
 - `python -m scripts.run_reversebench` (20 apps x 3 seeds = 420 runs): `reversex_scare_full` = `1.0000` accuracy @ `3.22` active probes (`eval` split: `1.0000` @ `3.56`), `aalpy_active` = `0.9619` @ `8.00` (strictly capped), `llm_only` = `0.7414` @ `0.00`, `0` policy violations.
 - **Host Blockers Documented Honestly:** `docker`, `ollama`, and external API keys are absent on this host; `DockerSandboxRunner` live container startup requires a host with Docker installed before public deployment.
+
+---
+
+## Final Release Stages 1–7 — Boundary Discovery, SCARE v2, Complex E2E & Release Verification
+
+- **Status:** VERIFIED RELEASE CANDIDATE (`v1.0`, Docker Daemon & Live LLM Runtime Blocked on Host)
+- **Date:** 2026-12-06
+
+### 1. Stage-by-Stage Deliverables Verified
+- **Stage 1 (`BOUNDARY_DISCOVERY.md`):** Built [`core/learning/boundary_discovery.py`](core/learning/boundary_discovery.py) and `IRBoundaryInterval` ([core/domain/behavior.py](core/domain/behavior.py)) implementing Z3 interior probing, adaptive binary search, inclusive/exclusive checks, piecewise splits, rounding classification, explicit unresolved intervals (`IRUnknown`), and boundary-straddling differential verification. Fixed the `61.0` vs `65.0` defect cleanly (`5/5` tests in `tests/unit/test_boundary_discovery.py` + `Apex Freight Portal` exact `65.0` E2E pass).
+- **Stage 2 (`SCARE_ALGORITHM_ANALYSIS.md`):** Implemented 2-step Bellman lookahead (`lookahead_depth=2`), state-reset cost penalties (`state_reset_cost`), dynamic hypothesis expansion (`enable_dynamic_expansion`), and boundary refinement allocation in [selector.py](core/experiments/selector.py) & [scare_engine.py](core/learning/scare_engine.py). Measured `0.9583` accuracy and `0.022` MAE at `4.87` cost vs `0.9167` / `5.50` MAE pure IG (`scripts/run_stage2_scare_eval.py`).
+- **Stage 3 (`REAL_LLM_VERIFICATION.md`):** Separated mock, simulated HTTP wire-protocol (`53`/`60` tokens, `441`/`725 ms`), actual local Ollama (`BLOCKED_HOST_UNAVAILABLE`), and external LLM keys (`BLOCKED_NO_API_KEY`) via `scripts/verify_real_llm.py`, confirming zero silent fallback to mocks.
+- **Stage 4 (`END_TO_END_VERIFICATION.md`):** Verified full multi-endpoint standalone reconstruction after original shutdown across `Apex Freight Portal` (`>= 65.0`), `ShopVault` (`>= 85.0 & qty <= 7` + SQLite), `CorpLedger` (`> 112.0` + SQLite FK claims), and `DispatchFlow` (`['QUEUED', 'VERIFIED'] -> 'DISPATCHED'` + async queue), including `tests/test_generated_api.py` execution inside every exported project.
+- **Stage 5 (`SECURITY_AUDIT.md`):** Added timeout & forced container `docker rm -f` cleanup in `DockerSandboxRunner` + live probe script `scripts/verify_docker_sandbox.py` (`BLOCKED_NO_DOCKER_DAEMON` logged cleanly; `public_deployment_allowed: false` until Docker Engine checks pass).
+- **Stage 6 (`PERFORMANCE_REPORT.md`):** Recorded `wall=94.156s`, `cpu=79.25s`, `peak_traced_mb=4.93MB` via `scripts/run_stage6_metrics.py`, 20-app ReverseBench (`1.0000` acc @ `3.32` SCARE vs `0.7414` LLM-only, `0.9619` bounded AALpy), and `0` policy violations across `420` runs.
+- **Stage 7 (`RESEARCH_MANUSCRIPT.md`, `README.md`, `DEVELOPMENT_STATUS.md`):** Final verification suite passed post-edit: `ruff check .` (`0` errors), `ruff format --check .` (`147` files), `mypy` (`90` files, `0` errors), `alembic upgrade head`, **`pytest -v` (`57 passed in 277.85s`)**, and `apps/dashboard` `npm run build` (`2026` modules, `10.54s`).

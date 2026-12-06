@@ -129,8 +129,8 @@ Measured directly across **60 runs per method** (20 apps × seeds `[11, 22, 33]`
 
 | Method | Runs | Mean Accuracy | 95% CI | Mean Active Int | Mean Total Req | Policy Violations |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `reversex_scare_full` | 60 | **1.0000** | +/- 0.0000 | **3.22** | **5.22** | **0** |
-| `ig_no_semantic` ($\lambda=0$) | 60 | 1.0000 | +/- 0.0000 | 3.20 | 5.20 | 0 |
+| `reversex_scare_full` | 60 | **1.0000** | +/- 0.0000 | **3.32** | **5.32** | **0** |
+| `ig_no_semantic` ($\lambda=0$) | 60 | 1.0000 | +/- 0.0000 | 3.30 | 5.30 | 0 |
 | `bounded_exhaustive` | 60 | 0.9917 | +/- 0.0093 | 4.85 | 6.85 | 0 |
 | `random_exploration` | 60 | 0.9917 | +/- 0.0093 | 5.22 | 7.22 | 0 |
 | `bfs_exploration` | 60 | 0.9917 | +/- 0.0093 | 5.95 | 7.95 | 0 |
@@ -138,8 +138,8 @@ Measured directly across **60 runs per method** (20 apps × seeds `[11, 22, 33]`
 | `llm_only` (2 passive seeds) | 60 | 0.7414 | +/- 0.0553 | 0.00 | 2.00 | 0 |
 
 **Key Findings:**
-- `reversex_scare_full` achieves **100% held-out accuracy** across all 20 applications (`dev`, `val`, and `eval`) with **38.3% fewer active interactions** than random exploration (`3.22` vs `5.22`), **45.9% fewer** than BFS (`5.95`), and **59.8% fewer** than budget-capped AALpy $L^*$ (`8.00`), while outperforming passive `llm_only` inference (`0.7414`, and `0.6794` on held-out `eval`).
-- **Adaptive Semantic Weighting & Open-Ended Ablation:** Detailed in [SCARE_ALGORITHM_ANALYSIS.md](SCARE_ALGORITHM_ANALYSIS.md); adaptive uncertainty-decayed IG gating prevents misleading semantic priors from driving zero-IG probes, and open-ended observation-driven induction reaches `0.8611` accuracy on 6 unseen rules without predefined candidate pools (`0.6528` passive baseline).
+- `reversex_scare_full` achieves **100% held-out accuracy** across all 20 applications (`dev`, `val`, and `eval`) with **36.4% fewer active interactions** than random exploration (`3.32` vs `5.22`), **44.2% fewer** than BFS (`5.95`), and **58.5% fewer** than budget-capped AALpy $L^*$ (`8.00`), while outperforming passive `llm_only` inference (`0.7414`, and `0.6794` on held-out `eval`).
+- **SCARE v2 & Boundary Discovery:** Combining 2-step Bellman lookahead, state-reset cost optimization, dynamic expansion, and Z3/binary boundary refinement (`core/learning/boundary_discovery.py`) cuts unseen threshold MAE by **99.6%** (`5.50` -> `0.022`) and achieves `0.9583` accuracy at lower effective cost (`4.87` vs `5.25` pure IG). See [BOUNDARY_DISCOVERY.md](BOUNDARY_DISCOVERY.md) and [SCARE_ALGORITHM_ANALYSIS.md](SCARE_ALGORITHM_ANALYSIS.md).
 
 ---
 
@@ -231,9 +231,9 @@ Open **`http://localhost:5173`** (API docs available at **`http://127.0.0.1:8000
 Verified passing across the entire repository:
 ```powershell
 .\.venv\Scripts\ruff.exe check .                      # All checks passed
-.\.venv\Scripts\ruff.exe format --check .             # 139 files formatted
-.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 89 source files, 0 errors
-.\.venv\Scripts\pytest.exe -v                         # 49 passed in 82.68s
+.\.venv\Scripts\ruff.exe format --check .             # 147 files formatted
+.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 90 source files, 0 errors
+.\.venv\Scripts\pytest.exe -v                         # 57 passed in 277.85s
 cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules)
 ```
 
@@ -254,7 +254,7 @@ docker compose up --build -d
 - **Engineering & Architecture:** [Requirements](docs/REQUIREMENTS.md) · [Architecture](docs/ARCHITECTURE.md) · [HLD](docs/HLD.md) · [LLD](docs/LLD.md) · [Threat Model](docs/THREAT_MODEL.md)
 - **ADRs & Diagrams:** [ADR-001](docs/adr/ADR-001-modular-monolith-and-clean-architecture.md) · [ADR-002](docs/adr/ADR-002-provider-independent-llm-and-scare-grounding.md) · [ADR-003](docs/adr/ADR-003-epistemic-labeling-and-untrusted-target-isolation.md) · [Diagrams](docs/diagrams/component_diagram.md)
 - **Guides:** [API Guide](docs/API_GUIDE.md) · [User Guide](docs/USER_GUIDE.md) · [Deployment Guide](docs/DEPLOYMENT.md)
-- **Audit & Verification Reports (Stages A–H):** [Implementation Audit](IMPLEMENTATION_AUDIT.md) · [Security Audit](SECURITY_AUDIT.md) · [SCARE Analysis](SCARE_ALGORITHM_ANALYSIS.md) · [Benchmark Methodology](BENCHMARK_METHODOLOGY.md) · [E2E Verification](END_TO_END_VERIFICATION.md) · [Performance Report](PERFORMANCE_REPORT.md) · [Updated Manuscript](UPDATED_RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
+- **v1.0 Audit & Verification Reports:** [Implementation Audit](IMPLEMENTATION_AUDIT.md) · [Boundary Discovery](BOUNDARY_DISCOVERY.md) · [SCARE Analysis](SCARE_ALGORITHM_ANALYSIS.md) · [Benchmark Methodology](BENCHMARK_METHODOLOGY.md) · [Real LLM Verification](REAL_LLM_VERIFICATION.md) · [E2E Verification](END_TO_END_VERIFICATION.md) · [Security Audit](SECURITY_AUDIT.md) · [Performance Report](PERFORMANCE_REPORT.md) · [Research Manuscript](RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
 - **Research & Benchmarks:** [Prior Art](docs/PRIOR_ART.md) · [Research Gap (SCARE)](docs/RESEARCH_GAP.md) · [Benchmark Plan](docs/BENCHMARK_PLAN.md) · [Original Manuscript](docs/RESEARCH_MANUSCRIPT.md)
 
 ---
