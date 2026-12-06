@@ -251,3 +251,35 @@ cd apps/dashboard; npm install; npm run dev
 
 ### 5. Acceptance Criteria Verification
 - Reproducible ReverseBench evaluation with zero target/ground-truth leakage, OpenTelemetry & worker hooks, deployment guide, API/user guides, and research manuscript complete and verified. **ALL STAGES (0–16) GATES PASSED.**
+
+---
+
+## Stages A–H — Critical Engineering Audit, Real AI, SCARE Improvement & Security Hardening
+
+- **Status:** COMPLETED (With Explicit Host Constraint Documentation)
+- **Date:** 2026-12-06
+
+### 1. Audit & Research Reports Created
+- [IMPLEMENTATION_AUDIT.md](IMPLEMENTATION_AUDIT.md) — File-level code audit of placeholders, fallback stubs, benchmark leakage, AALpy budget overflow, and security gaps.
+- [SCARE_ALGORITHM_ANALYSIS.md](SCARE_ALGORITHM_ANALYSIS.md) — Root-cause proof of symmetric tie `1.90` vs `2.00`, adaptive IG-gated semantic weighting (`adaptive_semantic=True`), and open-ended observation-driven induction (`0.6528 -> 0.8611`).
+- [BENCHMARK_METHODOLOGY.md](BENCHMARK_METHODOLOGY.md) & [PERFORMANCE_REPORT.md](PERFORMANCE_REPORT.md) — Corrected 20-app (`8 dev`, `6 val`, `6 isolated eval`) ReverseBench across 420 runs (`B=8` strictly enforced for all 7 methods including AALpy).
+- [END_TO_END_VERIFICATION.md](END_TO_END_VERIFICATION.md) — Live unseen HTML/JS/REST application (`Apex Freight Portal`) reconstructed autonomously from URL + `ScopePolicy`, exported, original server shut down, and verified independently in isolated sandbox (`subtotal=20 -> 0%`, `subtotal=120 -> 16%`).
+- [SECURITY_AUDIT.md](SECURITY_AUDIT.md) — DNS-resolved SSRF, redirect chain re-validation, `<untrusted_observation>` prompt-injection fencing, API sibling path-traversal protection (`is_relative_to`), rate limiting (`429`), AST code scanner, env scrubbing, and hardened Docker CLI verification.
+- [UPDATED_RESEARCH_MANUSCRIPT.md](UPDATED_RESEARCH_MANUSCRIPT.md) — Research synthesis reflecting audited, reproducible findings.
+
+### 2. Core Engineering Upgrades Implemented
+- [adapters/llm/providers.py](adapters/llm/providers.py): Added native `HttpOpenAICompatChatModel` & `HttpOllamaChatModel` LangChain `BaseChatModel` subclasses with real HTTP token usage extraction, strict credential validation, and `<untrusted_observation>` fencing.
+- [adapters/database/repositories.py](adapters/database/repositories.py): Added `SQLAlchemyCheckpointRepository` wired into [apps/api/main.py](apps/api/main.py) and [core/orchestration/service.py](core/orchestration/service.py).
+- [core/orchestration/graph.py](core/orchestration/graph.py): Replaced synthesis/sandbox/verification/repair placeholders with live implementations, fixed `behavioral_ir` preservation from `_node_code_synthesis` through `_node_artifact_export`, propagated SCARE probes into re-generation and differential verification traces, and set `recursion_limit=120`.
+- [core/hypotheses/inducer.py](core/hypotheses/inducer.py), [core/experiments/selector.py](core/experiments/selector.py), [core/hypotheses/executable.py](core/hypotheses/executable.py), [core/learning/scare_engine.py](core/learning/scare_engine.py): Implemented adaptive semantic decay, data-driven hypothesis induction without hardcoded benchmark constants, AST dict/`constraint_guard` evaluation, and metadata-tolerant `output_matches_prediction`.
+- [core/security/policy.py](core/security/policy.py), [core/verification/sandbox.py](core/verification/sandbox.py), [apps/api/routers/workspaces.py](apps/api/routers/workspaces.py): Enforced DNS-resolved SSRF checks, manual redirect chain validation (`safe_http_request`), hardened `DockerSandboxRunner`, `is_relative_to` traversal prevention, and `SlidingWindowRateLimiter`.
+
+### 3. Final Verification Suite Results (Verified Post-Final-Code-Edit)
+- `ruff check .`: `All checks passed!`
+- `ruff format --check .`: `139 files already formatted`
+- `mypy core adapters apps benchmarks`: `Success: no issues found in 89 source files`
+- `alembic upgrade head`: Passed cleanly (`20261206_0001`)
+- `pytest -v`: **`49 passed in 82.68s`** (all unit, property-based Hypothesis, Playwright, LangChain wire HTTP, LangGraph, 20-app ReverseBench, unseen E2E shutdown independence, and adversarial security tests)
+- `apps/dashboard` `npm run build`: Passed (`2026 modules transformed`, built in `5.18s`)
+- `python -m scripts.run_reversebench` (20 apps x 3 seeds = 420 runs): `reversex_scare_full` = `1.0000` accuracy @ `3.22` active probes (`eval` split: `1.0000` @ `3.56`), `aalpy_active` = `0.9619` @ `8.00` (strictly capped), `llm_only` = `0.7414` @ `0.00`, `0` policy violations.
+- **Host Blockers Documented Honestly:** `docker`, `ollama`, and external API keys are absent on this host; `DockerSandboxRunner` live container startup requires a host with Docker installed before public deployment.

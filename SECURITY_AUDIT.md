@@ -1,0 +1,22 @@
+# Security Audit Report (Stage G)
+
+This audit documents the enforced security boundaries, sandbox controls, and adversarial verification results in [`tests/integration/test_security_adversarial.py`](file:///c:/Users/anand/REVERSE-X/tests/integration/test_security_adversarial.py).
+
+## 1. Enforced Security Controls & Verified Adversarial Tests
+
+| Control Category | Implementation Module | Adversarial Verification | Status |
+| :--- | :--- | :--- | :---: |
+| **DNS-Resolved SSRF & Scheme Guard** | [`core/security/policy.py`](file:///c:/Users/anand/REVERSE-X/core/security/policy.py) (`SecurityPolicyEngine.validate_url`) | Rejects `file://`, `ftp://`, `javascript:`, cloud metadata (`169.254.169.254`), and allowlisted hostnames resolving via `socket.getaddrinfo` to RFC1918 (`10.0.0.5`) or link-local (`169.254.169.254`). | **PASS** |
+| **HTTP Redirect Re-Validation** | [`core/verification/sandbox.py`](file:///c:/Users/anand/REVERSE-X/core/verification/sandbox.py) (`safe_http_request`) + [`core/verification/differential.py`](file:///c:/Users/anand/REVERSE-X/core/verification/differential.py) | Manual hop-by-hop redirect validation (`follow_redirects=False`) catches `302 -> http://169.254.169.254/...` before connecting to internal metadata IPs. | **PASS** |
+| **Prompt Injection Fencing** | [`core/security/guardrails.py`](file:///c:/Users/anand/REVERSE-X/core/security/guardrails.py) (`fence_untrusted_text`) + [`adapters/llm/providers.py`](file:///c:/Users/anand/REVERSE-X/adapters/llm/providers.py) | Flags injection phrases, wraps untrusted web text inside `<untrusted_observation>` delimiters, and instructs the LLM to treat content strictly as untrusted data. | **PASS** |
+| **Action Scope & Consequential Guardrails** | [`core/security/policy.py`](file:///c:/Users/anand/REVERSE-X/core/security/policy.py) (`validate_http_method`, `is_consequential_action`) | Blocks disallowed `DELETE` HTTP methods, blocked path patterns (`/admin`, `/__bench/`), and flags destructive actions requiring human approval. | **PASS** |
+| **Generated Code Static AST Scan** | [`core/security/code_scanner.py`](file:///c:/Users/anand/REVERSE-X/core/security/code_scanner.py) (`scan_python_source`, `scan_directory`) | Rejects `eval`, `exec`, `compile`, `__import__`, `subprocess`, `pty`, and `ctypes` in synthesized backends prior to execution. | **PASS** |
+| **Subprocess Env Scrubbing** | [`core/verification/sandbox.py`](file:///c:/Users/anand/REVERSE-X/core/verification/sandbox.py) (`IsolatedSandboxRunner.build_scrubbed_env`) | Strips host secrets (`OPENAI_API_KEY`, host `DATABASE_URL`) and sets isolated SQLite path + `PYTHONDONTWRITEBYTECODE=1` / `PYTHONNOUSERSITE=1`. | **PASS** |
+| **API Path Traversal Guard** | [`apps/api/routers/workspaces.py`](file:///c:/Users/anand/REVERSE-X/apps/api/routers/workspaces.py) (`read_generated_file`) | Replaced prefix `startswith` check with `target.is_relative_to(root)`; blocks both `../../` traversal and sibling-prefix escapes (`proj_id_secret/secret.txt`) with `403`. | **PASS** |
+| **API Rate Limiting** | [`apps/api/routers/workspaces.py`](file:///c:/Users/anand/REVERSE-X/apps/api/routers/workspaces.py) (`SlidingWindowRateLimiter`) | Enforced on `POST /api/v1/jobs/{job_id}/run`; bursts beyond 20 requests return HTTP `429`. | **PASS** |
+| **Docker Hardened Sandbox Runner** | [`core/verification/sandbox.py`](file:///c:/Users/anand/REVERSE-X/core/verification/sandbox.py) (`DockerSandboxRunner`) | Verifies CLI flags: `--network none`, `--read-only`, `--tmpfs /tmp:rw,noexec,nosuid,size=64m`, `--cap-drop=ALL`, `--security-opt=no-new-privileges:true`, `--user 65534:65534`, `--memory`, `--cpus`, `--pids-limit`, read-only backend bind `:ro`. | **CLI & Guard PASS** |
+
+## 2. Host Environment Blocker & Public Exposure Recommendation
+
+- **Docker Container Execution Blocked on Audit Host:** The `docker` binary and Docker daemon are **not installed** on this host (`DockerSandboxRunner.is_available() == False`), causing `verify_available_or_raise()` to raise `RuntimeError` explicitly rather than silently succeeding. Consequently, live container runtime startup under cgroups could not be executed in this environment; all live backend execution runs used the AST-checked, env-scrubbed `IsolatedSandboxRunner` subprocess sandbox instead.
+- **Public Exposure Gate:** Do **not** expose this platform on a public network until Docker/container runtime isolation (`DockerSandboxRunner` + reverse-proxy TLS/auth) is enabled in the deployment host and integration-verified against a running Docker daemon.

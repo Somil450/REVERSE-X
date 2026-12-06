@@ -48,7 +48,7 @@
 5. **SCARE Active Learning (`core/hypotheses/`, `core/experiments/`, `core/learning/`):** Generates competing AST-safe executable hypotheses, synthesizes distinguishing boundary probes with the **Z3 SMT Solver**, ranks permitted probes via cost-aware Expected Information Gain, and prunes falsified models.
 6. **Independent Full-Stack Reconstruction (`core/synthesis/`, `core/reconstruction/`):** Generates standalone FastAPI routes/services/schemas, SQLAlchemy ORM models, SQL DDL migrations, synthetic seed scripts, Mermaid ER diagrams, and independently authored React + TypeScript + Vite frontends wired exclusively to the reconstructed backend—emitting HTTP `501` stubs for `unresolved` behavior.
 7. **Differential Verification & Bounded Repair (`core/verification/`, `core/repair/`):** Launches generated backends in scrubbed-environment isolated subprocess sandboxes gated by AST static code scanning, replays normalized differential traces against original vs. reconstructed apps, and patches Behavioral IR from counterexamples without regressing passing routes.
-8. **ReverseBench Evaluation (`benchmarks/`):** 10 controlled benchmark applications split across `dev` (4), `val` (3), and `eval` (3) with hidden backends, harness-only `/__bench/reset` hooks blocked from the agent, and reproducible evaluation across 7 baselines.
+8. **ReverseBench Evaluation (`benchmarks/`):** 20 controlled benchmark applications split strictly across `dev` (8), `val` (6), and isolated held-out `eval` (6) covering pricing thresholds/tiers, caps, state machines, SQLite persistence, relational FK pipelines, async queues, RBAC constraints, and concurrent sessions, evaluated fairly under shared request budgets (`B = 8`) across 7 methods.
 
 ---
 
@@ -121,25 +121,25 @@ Built in `apps/dashboard/` with React 18, TypeScript, Tailwind CSS v4, `@xyflow/
 
 ## ReverseBench Empirical Results
 
-`ReverseBench` evaluates reconstruction methods across **10 controlled applications** split strictly into **Dev (4)** (`cart_core`, `discount_lab`, `stock_vault`, `task_flow`), **Validation (3)** (`park_meter`, `book_shelf`, `quiz_engine`), and **Held-Out Evaluation (3)** (`room_reserve`, `sub_cycle`, `ledger_sim`), with `/__bench/reset` blocked from the agent policy.
+`ReverseBench` evaluates reconstruction methods across **20 controlled applications** split strictly into **Dev (8)** (`cart_core`, `discount_lab`, `stock_vault`, `task_flow`, `shipping_calc`, `promo_stack`, `sqlite_ledger`, `order_pipeline`), **Validation (6)** (`park_meter`, `book_shelf`, `quiz_engine`, `event_queue`, `tenant_rbac`, `session_lock`), and **Isolated Held-Out Evaluation (6)** (`room_reserve`, `sub_cycle`, `ledger_sim`, `invoice_db`, `webhook_relay`, `vault_concurrent`), with `/__bench/reset` blocked from the agent policy and equal active budgets strictly enforced (`B = 8`).
 
-<img src="docs/assets/reversebench-chart.svg" alt="ReverseBench Empirical Results Across 7 Methods" width="100%" />
+<img src="docs/assets/reversebench-chart.svg" alt="ReverseBench 20-App Empirical Results Across 7 Methods" width="100%" />
 
-Measured directly across **30 runs per method** (10 apps × seeds `[11, 22, 33]`, interaction budget `8`; raw logs in [benchmarks/results/raw_results.jsonl](benchmarks/results/raw_results.jsonl) and [benchmarks/results/summary.csv](benchmarks/results/summary.csv)):
+Measured directly across **60 runs per method** (20 apps × seeds `[11, 22, 33]`, strict active interaction cap `8` + `2` passive seed traces; raw logs in [benchmarks/results/raw_results.jsonl](benchmarks/results/raw_results.jsonl), [benchmarks/results/summary.csv](benchmarks/results/summary.csv), and [benchmarks/results/summary_by_split.csv](benchmarks/results/summary_by_split.csv)):
 
-| Method | Runs | Mean Accuracy | 95% CI | Mean Interactions | Mean Time (ms) | Policy Violations |
+| Method | Runs | Mean Accuracy | 95% CI | Mean Active Int | Mean Total Req | Policy Violations |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| `reversex_scare_full` | 30 | **1.0000** | +/- 0.0000 | **2.00** | 67.0 | **0** |
-| `ig_no_semantic` ($\lambda=0$) | 30 | 1.0000 | +/- 0.0000 | 1.90 | 56.2 | 0 |
-| `random_exploration` | 30 | 1.0000 | +/- 0.0000 | 4.03 | 57.9 | 0 |
-| `bounded_exhaustive` | 30 | 1.0000 | +/- 0.0000 | 4.50 | 49.1 | 0 |
-| `bfs_exploration` | 30 | 1.0000 | +/- 0.0000 | 4.50 | 43.0 | 0 |
-| `aalpy_active` ($L^*$ + RandomWalk) | 30 | 1.0000 | +/- 0.0000 | 118.40 | 443.4 | 0 |
-| `llm_only` (single-pass guess) | 30 | 0.5298 | +/- 0.1175 | 0.00 | 33.1 | 0 |
+| `reversex_scare_full` | 60 | **1.0000** | +/- 0.0000 | **3.22** | **5.22** | **0** |
+| `ig_no_semantic` ($\lambda=0$) | 60 | 1.0000 | +/- 0.0000 | 3.20 | 5.20 | 0 |
+| `bounded_exhaustive` | 60 | 0.9917 | +/- 0.0093 | 4.85 | 6.85 | 0 |
+| `random_exploration` | 60 | 0.9917 | +/- 0.0093 | 5.22 | 7.22 | 0 |
+| `bfs_exploration` | 60 | 0.9917 | +/- 0.0093 | 5.95 | 7.95 | 0 |
+| `aalpy_active` ($L^*$, capped) | 60 | 0.9619 | +/- 0.0205 | 8.00 | 10.00 | 0 |
+| `llm_only` (2 passive seeds) | 60 | 0.7414 | +/- 0.0553 | 0.00 | 2.00 | 0 |
 
 **Key Findings:**
-- `reversex_scare_full` achieves **100% held-out accuracy** with **50.4% fewer interactions** than random exploration (`2.00` vs `4.03`), **55.6% fewer** than BFS/exhaustive exploration (`4.50`), and **98.3% fewer** than $L^*$ active automata learning (`118.40`), while outperforming unverified `llm_only` guessing (`0.5298`).
-- **Honest Ablation Note:** On compact pre-generated rule pools, `ig_no_semantic` (`1.90`) slightly edges `reversex_scare_full` (`2.00`) because $\lambda > 0$ occasionally favors semantically tagged probes over pure entropy splitters; semantic guidance primarily benefits open-ended candidate generation.
+- `reversex_scare_full` achieves **100% held-out accuracy** across all 20 applications (`dev`, `val`, and `eval`) with **38.3% fewer active interactions** than random exploration (`3.22` vs `5.22`), **45.9% fewer** than BFS (`5.95`), and **59.8% fewer** than budget-capped AALpy $L^*$ (`8.00`), while outperforming passive `llm_only` inference (`0.7414`, and `0.6794` on held-out `eval`).
+- **Adaptive Semantic Weighting & Open-Ended Ablation:** Detailed in [SCARE_ALGORITHM_ANALYSIS.md](SCARE_ALGORITHM_ANALYSIS.md); adaptive uncertainty-decayed IG gating prevents misleading semantic priors from driving zero-IG probes, and open-ended observation-driven induction reaches `0.8611` accuracy on 6 unseen rules without predefined candidate pools (`0.6528` passive baseline).
 
 ---
 
@@ -230,11 +230,11 @@ Open **`http://localhost:5173`** (API docs available at **`http://127.0.0.1:8000
 ### 3. Run Full Verification Suite
 Verified passing across the entire repository:
 ```powershell
-.\.venv\Scripts\ruff.exe check .              # All checks passed
-.\.venv\Scripts\ruff.exe format --check .     # 126 files formatted
-.\.venv\Scripts\mypy.exe core adapters apps benchmarks  # 87 source files, 0 errors
-.\.venv\Scripts\pytest.exe -v                 # 38 passed in 35.98s
-cd apps\dashboard; npm run build              # tsc -b && vite build (2026 modules)
+.\.venv\Scripts\ruff.exe check .                      # All checks passed
+.\.venv\Scripts\ruff.exe format --check .             # 139 files formatted
+.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 89 source files, 0 errors
+.\.venv\Scripts\pytest.exe -v                         # 49 passed in 82.68s
+cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules)
 ```
 
 ### 4. Run ReverseBench Evaluation
@@ -254,12 +254,13 @@ docker compose up --build -d
 - **Engineering & Architecture:** [Requirements](docs/REQUIREMENTS.md) · [Architecture](docs/ARCHITECTURE.md) · [HLD](docs/HLD.md) · [LLD](docs/LLD.md) · [Threat Model](docs/THREAT_MODEL.md)
 - **ADRs & Diagrams:** [ADR-001](docs/adr/ADR-001-modular-monolith-and-clean-architecture.md) · [ADR-002](docs/adr/ADR-002-provider-independent-llm-and-scare-grounding.md) · [ADR-003](docs/adr/ADR-003-epistemic-labeling-and-untrusted-target-isolation.md) · [Diagrams](docs/diagrams/component_diagram.md)
 - **Guides:** [API Guide](docs/API_GUIDE.md) · [User Guide](docs/USER_GUIDE.md) · [Deployment Guide](docs/DEPLOYMENT.md)
-- **Research & Benchmarks:** [Prior Art](docs/PRIOR_ART.md) · [Research Gap (SCARE)](docs/RESEARCH_GAP.md) · [Benchmark Plan](docs/BENCHMARK_PLAN.md) · [Research Manuscript](docs/RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
+- **Audit & Verification Reports (Stages A–H):** [Implementation Audit](IMPLEMENTATION_AUDIT.md) · [Security Audit](SECURITY_AUDIT.md) · [SCARE Analysis](SCARE_ALGORITHM_ANALYSIS.md) · [Benchmark Methodology](BENCHMARK_METHODOLOGY.md) · [E2E Verification](END_TO_END_VERIFICATION.md) · [Performance Report](PERFORMANCE_REPORT.md) · [Updated Manuscript](UPDATED_RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
+- **Research & Benchmarks:** [Prior Art](docs/PRIOR_ART.md) · [Research Gap (SCARE)](docs/RESEARCH_GAP.md) · [Benchmark Plan](docs/BENCHMARK_PLAN.md) · [Original Manuscript](docs/RESEARCH_MANUSCRIPT.md)
 
 ---
 
 ## Known Limitations
 
-- **Host-Specific Runtime Checks:** `docker` and `ollama` are not installed on the local development host where tests were executed, so `docker compose` runtime orchestration and live Ollama model calls were validated via configuration, adapters, and isolated subprocess execution rather than live host daemons.
-- **ReverseBench Scope:** The initial 10 benchmark apps focus on single-endpoint pricing, capacity/inventory bounds, and state-guard workflows; multi-table transactional joins and real-time WebSocket games are planned for the 20-app expansion outlined in [docs/BENCHMARK_PLAN.md](docs/BENCHMARK_PLAN.md).
+- **Host-Specific Runtime Checks:** `docker` and `ollama` are not installed on the local development host, and no external LLM API keys are configured in `.env`, so live container sandboxing (`DockerSandboxRunner` daemon runtime) and external hosted LLM calls remain blocked on this host. Native OpenAI-compatible & Ollama LangChain adapters were verified end-to-end against a local HTTP `/v1/chat/completions` test server, and hardened container arguments (`--network none`, `--read-only`, `--cap-drop=ALL`, non-root) plus subprocess scrubbing (`IsolatedSandboxRunner`) are verified.
+- **Public Exposure Gate:** Do not expose this API publicly until `DockerSandboxRunner` runs against a live Docker daemon with host-level network isolation and gateway TLS/auth.
 - **Bounded Equivalence:** Behavioral equivalence is strictly reported within tested traces and permitted policy boundaries, never claimed universally.
