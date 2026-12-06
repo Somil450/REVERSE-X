@@ -1,0 +1,151 @@
+"""Information-theoretic, cost-aware experiment selection engine for SCARE."""
+
+import math
+from collections import defaultdict
+
+from core.domain.scare import (
+    CandidateExperiment,
+    ExperimentScore,
+    Hypothesis,
+    HypothesisStatus,
+    SCAREConfig,
+)
+from core.hypotheses.executable import canonical_outcome_key, predict_rule_output
+from core.security.policy import SecurityPolicyEngine
+
+
+def shannon_entropy(weights: list[float]) -> float:
+    """Compute base-2 Shannon entropy of a non-negative weight vector."""
+    total = sum(w for w in weights if w > 0.0)
+    if total <= 0.0:
+        return 0.0
+    entropy = 0.0
+    for w in weights:
+        if w > 0.0:
+            p = w / total
+            entropy -= p * math.log2(p)
+    return entropy
+
+
+class ExperimentSelector:
+    """Scores permitted candidate experiments via expected information gain and cost."""
+
+    def __init__(
+        self,
+        policy_engine: SecurityPolicyEngine,
+        config: SCAREConfig | None = None,
+    ) -> None:
+        self._policy = policy_engine
+        self._config = config or SCAREConfig()
+
+    def filter_safe_experiments(
+        self, candidates: list[CandidateExperiment]
+    ) -> list[CandidateExperiment]:
+        """Enforce safety and policy boundaries as hard constraints prior to scoring."""
+        safe: list[CandidateExperiment] = []
+        for exp in candidates:
+            if not exp.is_safe:
+                continue
+            try:
+                self._policy.validate_http_method(exp.method)
+                if exp.target_endpoint_or_control.startswith(("http://", "https://")):
+                    self._policy.validate_url(exp.target_endpoint_or_control)
+                if self._policy.is_consequential_action(
+                    exp.target_endpoint_or_control, method=exp.method
+                ):
+                    continue
+                safe.append(exp)
+            except Exception:
+                continue
+        return safe
+
+    def score_experiment(
+        self,
+        experiment: CandidateExperiment,
+        hypotheses: list[Hypothesis],
+    ) -> ExperimentScore:
+        """Estimate IG(e) = H(M) - E[H(M | Oe)] strictly from candidate model predictions."""
+        active = [
+            h
+            for h in hypotheses
+            if h.status in {HypothesisStatus.ACTIVE, HypothesisStatus.SURVIVING} and h.weight > 0
+        ]
+        total_w = sum(h.weight for h in active)
+        if not active or total_w <= 0.0:
+            return ExperimentScore(
+                experiment_id=experiment.experiment_id,
+                expected_info_gain=0.0,
+                semantic_relevance=experiment.semantic_relevance,
+                cost=experiment.estimated_cost,
+                time_sec=experiment.estimated_time_sec,
+                total_score=0.0,
+                prior_entropy=0.0,
+                expected_posterior_entropy=0.0,
+            )
+
+        prior_weights = [h.weight / total_w for h in active]
+        h_prior = shannon_entropy(prior_weights)
+
+        # Group hypotheses by their predicted discrete/normalized outcome for experiment `e`
+        outcome_buckets: dict[str, list[float]] = defaultdict(list)
+        for h, p_h in zip(active, prior_weights, strict=True):
+            pred = predict_rule_output(h.rule_spec, experiment.inputs)
+            key = canonical_outcome_key(pred)
+            outcome_buckets[key].append(p_h)
+
+        eps = self._config.stochastic_noise_epsilon
+        expected_post_entropy = 0.0
+
+        # If eps == 0 (deterministic), each bucket yields exact posterior over matching hypotheses.
+        # With noise eps > 0, non-matching hypotheses retain small likelihood `eps`.
+        for bucket_key, matching_probs in outcome_buckets.items():
+            p_outcome = sum(matching_probs)
+            if p_outcome <= 0.0:
+                continue
+            if eps <= 0.0:
+                h_post = shannon_entropy(matching_probs)
+            else:
+                posterior_weights: list[float] = []
+                for h, p_h in zip(active, prior_weights, strict=True):
+                    pred_key = canonical_outcome_key(
+                        predict_rule_output(h.rule_spec, experiment.inputs)
+                    )
+                    likelihood = (1.0 - eps) if pred_key == bucket_key else eps
+                    posterior_weights.append(p_h * likelihood)
+                h_post = shannon_entropy(posterior_weights)
+            expected_post_entropy += p_outcome * h_post
+
+        info_gain = max(0.0, h_prior - expected_post_entropy)
+        numerator = info_gain + self._config.lambda_semantic * experiment.semantic_relevance
+        denom = (
+            1.0
+            + self._config.alpha_cost * experiment.estimated_cost
+            + self._config.beta_time * experiment.estimated_time_sec
+        )
+        total_score = numerator / denom if denom > 0 else numerator
+
+        return ExperimentScore(
+            experiment_id=experiment.experiment_id,
+            expected_info_gain=round(info_gain, 6),
+            semantic_relevance=experiment.semantic_relevance,
+            cost=experiment.estimated_cost,
+            time_sec=experiment.estimated_time_sec,
+            total_score=round(total_score, 6),
+            prior_entropy=round(h_prior, 6),
+            expected_posterior_entropy=round(expected_post_entropy, 6),
+        )
+
+    def select_best(
+        self,
+        candidates: list[CandidateExperiment],
+        hypotheses: list[Hypothesis],
+    ) -> tuple[CandidateExperiment, ExperimentScore] | None:
+        """Select the highest-scoring safe experiment, or None if none are permitted."""
+        safe = self.filter_safe_experiments(candidates)
+        if not safe:
+            return None
+        scored = [(exp, self.score_experiment(exp, hypotheses)) for exp in safe]
+        scored.sort(
+            key=lambda pair: (pair[1].total_score, pair[1].expected_info_gain), reverse=True
+        )
+        return scored[0]

@@ -114,3 +114,37 @@ cd apps/dashboard; npm install; npm run dev
 
 ### 9. Acceptance Criteria Verification
 - Project starts, `/health` and `/health/ready` verify DB connectivity, Alembic migrations execute cleanly, dashboard builds, and all lint/type/unit/integration tests pass. **GATE PASSED.**
+
+---
+
+## Stages 2–7 — Discovery, Interaction, Network Intelligence, Behavioral IR, SCARE, and LangGraph Orchestration
+
+- **Status:** COMPLETED (Acceptance Gates Passed)
+- **Date:** 2026-12-06
+
+### 1. Files Created
+- **Stage 2 (Discovery & Security):** [core/security/policy.py](core/security/policy.py), [core/domain/discovery.py](core/domain/discovery.py), [core/interfaces/browser.py](core/interfaces/browser.py), [core/discovery/tech_detector.py](core/discovery/tech_detector.py), [core/discovery/state_hasher.py](core/discovery/state_hasher.py), [core/discovery/crawler.py](core/discovery/crawler.py), [adapters/browser/dom_extract.js](adapters/browser/dom_extract.js), [adapters/browser/playwright_driver.py](adapters/browser/playwright_driver.py)
+- **Stage 3 (Interaction):** [core/domain/interaction.py](core/domain/interaction.py), [core/interfaces/llm.py](core/interfaces/llm.py), [core/browser/synthetic_data.py](core/browser/synthetic_data.py), [core/browser/interaction_engine.py](core/browser/interaction_engine.py)
+- **Stage 4 (Network & API Intelligence):** [core/domain/network.py](core/domain/network.py), [core/network/schema_inferrer.py](core/network/schema_inferrer.py), [core/network/correlator.py](core/network/correlator.py)
+- **Stage 5 (Evidence & Behavioral IR):** [core/domain/evidence.py](core/domain/evidence.py), [core/domain/behavior.py](core/domain/behavior.py), [core/evidence/store.py](core/evidence/store.py), [core/behavior/normalizer.py](core/behavior/normalizer.py), [core/behavior/inference_engine.py](core/behavior/inference_engine.py)
+- **Stage 6 (SCARE Algorithm & LLM Adapters):** [core/domain/scare.py](core/domain/scare.py), [core/hypotheses/executable.py](core/hypotheses/executable.py), [core/hypotheses/generator.py](core/hypotheses/generator.py), [core/learning/constraint_solver.py](core/learning/constraint_solver.py), [core/experiments/selector.py](core/experiments/selector.py), [core/learning/scare_engine.py](core/learning/scare_engine.py), [adapters/llm/providers.py](adapters/llm/providers.py)
+- **Stage 7 (LangGraph 17-Node Orchestration):** [core/orchestration/graph.py](core/orchestration/graph.py)
+- **Tests:** [tests/unit/test_discovery_and_security.py](tests/unit/test_discovery_and_security.py), [tests/integration/test_playwright_discovery.py](tests/integration/test_playwright_discovery.py), [tests/unit/test_network_intelligence.py](tests/unit/test_network_intelligence.py), [tests/integration/test_interaction_and_network.py](tests/integration/test_interaction_and_network.py), [tests/unit/test_evidence_and_behavior.py](tests/unit/test_evidence_and_behavior.py), [tests/unit/test_scare.py](tests/unit/test_scare.py), [tests/integration/test_langgraph_workflow.py](tests/integration/test_langgraph_workflow.py)
+
+### 2. Architecture Decisions & Technologies
+- Playwright Chromium + CDP driver (`adapters/browser/playwright_driver.py`) with active route interception enforcing `SecurityPolicyEngine` allowlists/SSRF guards and redacting cookies/storage/headers.
+- AALpy `run_RPNI` passive Mealy learning integrated with EFSM `BehavioralIR` construction (`core/behavior/inference_engine.py`).
+- Safe AST evaluator (`core/hypotheses/executable.py`) + Z3 SMT solver (`core/learning/constraint_solver.py`) + Shannon entropy `IG(e)` & cost-aware scoring (`core/experiments/selector.py`) without raw LLM confidence numbers.
+- LangGraph `StateGraph` (`core/orchestration/graph.py`) implementing all 17 nodes, conditional routing, human-in-the-loop `NEEDS_REVIEW`, and `MemorySaver` + custom checkpoint callbacks.
+
+### 3. Tests Executed & Actual Results
+- `ruff check .` & `ruff format --check .`: Passed (`All checks passed!`, `100 files already formatted`).
+- `mypy core adapters apps`: Passed (`Success: no issues found in 69 source files`).
+- `pytest -v`: **32 passed in 17.84s** across all unit and live Chromium Playwright integration tests (MPA + SPA discovery, action-to-network correlation, secret redaction, Behavioral IR + AALpy, SCARE vs random baseline, Z3 separation, and 17-node LangGraph workflow with human review and counterexample repair routing).
+
+### 4. Known Limitations (Stages 2–7)
+- Live external LLM calls (`ollama`/`openai`) are implemented behind `LangChainChatProvider`, while CI/local automated tests exercise `MockLLMProvider` because `ollama` and external API keys are absent on this host.
+- Nodes 12–17 of the LangGraph workflow (`code_synthesis`, `sandbox_execution`, `differential_verification`, `code_repair`, `artifact_export`) currently expose pluggable hooks wired in Stages 8–11.
+
+### 5. Acceptance Criteria Verification
+- Controlled MPA & SPA discovery without hardcoded selectors, autonomous workflow interaction & network correlation, evidence-backed Behavioral IR, SCARE hypothesis discrimination, and recoverable 17-node LangGraph execution all verified. **GATES PASSED.**

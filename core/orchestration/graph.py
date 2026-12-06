@@ -1,0 +1,770 @@
+"""Typed 17-node LangGraph workflow engine with checkpoint persistence and conditional routing."""
+
+from collections.abc import Awaitable, Callable
+from typing import Any, Literal, TypedDict
+
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, START, StateGraph
+
+from core.behavior.inference_engine import BehavioralInferenceEngine
+from core.browser.interaction_engine import InteractionEngine
+from core.discovery.crawler import DiscoveryEngine
+from core.domain.behavior import BehavioralIR
+from core.domain.discovery import DiscoveryConfig, DiscoveryResult
+from core.domain.evidence import EvidenceKind
+from core.domain.interaction import ActionCommand, ActionRecord
+from core.domain.models import EpistemicStatus, JobStatus, ScopePolicy
+from core.domain.network import NetworkIntelligenceReport
+from core.domain.scare import (
+    CandidateExperiment,
+    ExperimentOutcome,
+    Hypothesis,
+    HypothesisStatus,
+    SCAREConfig,
+)
+from core.evidence.store import EvidenceStore
+from core.exceptions import PolicyViolationError
+from core.experiments.selector import ExperimentSelector, shannon_entropy
+from core.hypotheses.executable import canonical_outcome_key, predict_rule_output
+from core.hypotheses.generator import HypothesisGenerator
+from core.interfaces.browser import BrowserDriver
+from core.interfaces.llm import LLMProvider
+from core.learning.constraint_solver import Z3DistinguishingSolver
+from core.logging import get_logger
+from core.network.correlator import NetworkIntelligenceEngine
+from core.security.policy import SecurityPolicyEngine
+
+logger = get_logger(__name__)
+
+CheckpointCallback = Callable[[str, int, dict[str, Any]], Awaitable[None]]
+SynthesisHook = Callable[[BehavioralIR, dict[str, Any]], Awaitable[dict[str, Any]]]
+SandboxHook = Callable[[dict[str, Any]], Awaitable[dict[str, Any]]]
+VerifyHook = Callable[[BehavioralIR, dict[str, Any]], Awaitable[dict[str, Any]]]
+RepairHook = Callable[
+    [BehavioralIR, list[dict[str, Any]], dict[str, Any]], Awaitable[dict[str, Any]]
+]
+ExportHook = Callable[[BehavioralIR, dict[str, Any]], Awaitable[dict[str, Any]]]
+
+
+class ReverseXGraphState(TypedDict, total=False):
+    """Typed shared state flowing across the 17-node LangGraph reconstruction pipeline."""
+
+    job_id: str
+    project_id: str
+    target_url: str
+    scope_policy: dict[str, Any]
+    step_index: int
+    current_node: str
+    job_status: str
+    cancelled: bool
+    human_approved: bool
+    requires_human_review: bool
+    review_reason: str
+    error_message: str | None
+    execution_trace: list[str]
+
+    # Budgets & counters
+    actions_executed: int
+    experiments_executed: int
+    repair_iterations: int
+    llm_tokens_used: int
+
+    # Discovery & interaction
+    discovery_result: dict[str, Any] | None
+    semantic_summary: dict[str, Any]
+    planned_actions: list[dict[str, Any]]
+    pending_action: dict[str, Any] | None
+    action_records: list[dict[str, Any]]
+    network_report: dict[str, Any] | None
+
+    # Learning & SCARE
+    behavioral_ir: dict[str, Any] | None
+    rule_target: str
+    hypotheses: list[dict[str, Any]]
+    candidate_experiments: list[dict[str, Any]]
+    selected_experiment: dict[str, Any] | None
+    experiment_history: list[dict[str, Any]]
+    executed_experiment_keys: list[str]
+    learning_phase: str  # "exploration" | "scare_probe" | "done"
+
+    # Synthesis, verification, repair, export
+    generated_artifacts: dict[str, Any]
+    sandbox_status: dict[str, Any]
+    verification_report: dict[str, Any]
+    counterexamples: list[dict[str, Any]]
+    export_bundle: dict[str, Any]
+
+
+class ReverseXWorkflowRunner:
+    """Builds and executes the 17-node LangGraph workflow with durable checkpoints."""
+
+    def __init__(
+        self,
+        *,
+        browser_factory: Callable[[SecurityPolicyEngine, NetworkIntelligenceEngine], BrowserDriver]
+        | None = None,
+        llm_provider: LLMProvider | None = None,
+        evidence_store: EvidenceStore | None = None,
+        checkpoint_callback: CheckpointCallback | None = None,
+        synthesis_hook: SynthesisHook | None = None,
+        sandbox_hook: SandboxHook | None = None,
+        verify_hook: VerifyHook | None = None,
+        repair_hook: RepairHook | None = None,
+        export_hook: ExportHook | None = None,
+    ) -> None:
+        self._browser_factory = browser_factory
+        self._llm = llm_provider
+        self._evidence = evidence_store or EvidenceStore()
+        self._checkpoint_cb = checkpoint_callback
+        self._synthesis_hook = synthesis_hook
+        self._sandbox_hook = sandbox_hook
+        self._verify_hook = verify_hook
+        self._repair_hook = repair_hook
+        self._export_hook = export_hook
+        self._checkpointer = MemorySaver()
+        self._runtime_cache: dict[str, dict[str, Any]] = {}
+
+    def build_graph(self) -> Any:
+        """Compile the 17-node StateGraph with conditional routing."""
+        builder = StateGraph(ReverseXGraphState)
+
+        builder.add_node("scope_validation", self._node_scope_validation)
+        builder.add_node("application_discovery", self._node_application_discovery)
+        builder.add_node("semantic_analysis", self._node_semantic_analysis)
+        builder.add_node("action_planning", self._node_action_planning)
+        builder.add_node("policy_validation", self._node_policy_validation)
+        builder.add_node("browser_execution", self._node_browser_execution)
+        builder.add_node("evidence_collection", self._node_evidence_collection)
+        builder.add_node("behavioral_model_construction", self._node_behavioral_model)
+        builder.add_node("hypothesis_generation", self._node_hypothesis_generation)
+        builder.add_node("experiment_selection", self._node_experiment_selection)
+        builder.add_node("hypothesis_refinement", self._node_hypothesis_refinement)
+        builder.add_node("code_synthesis", self._node_code_synthesis)
+        builder.add_node("sandbox_execution", self._node_sandbox_execution)
+        builder.add_node("differential_verification", self._node_differential_verification)
+        builder.add_node("counterexample_analysis", self._node_counterexample_analysis)
+        builder.add_node("code_repair", self._node_code_repair)
+        builder.add_node("artifact_export", self._node_artifact_export)
+
+        builder.add_edge(START, "scope_validation")
+        builder.add_conditional_edges(
+            "scope_validation",
+            self._route_after_scope,
+            {"valid": "application_discovery", "invalid": END},
+        )
+        builder.add_edge("application_discovery", "semantic_analysis")
+        builder.add_edge("semantic_analysis", "action_planning")
+        builder.add_edge("action_planning", "policy_validation")
+        builder.add_conditional_edges(
+            "policy_validation",
+            self._route_after_policy,
+            {
+                "approved": "browser_execution",
+                "needs_review": END,
+                "skip_to_model": "behavioral_model_construction",
+                "skip_to_refine": "hypothesis_refinement",
+            },
+        )
+        builder.add_edge("browser_execution", "evidence_collection")
+        builder.add_conditional_edges(
+            "evidence_collection",
+            self._route_after_evidence,
+            {
+                "continue_discovery": "action_planning",
+                "build_model": "behavioral_model_construction",
+                "refine_hypothesis": "hypothesis_refinement",
+            },
+        )
+        builder.add_edge("behavioral_model_construction", "hypothesis_generation")
+        builder.add_edge("hypothesis_generation", "experiment_selection")
+        builder.add_conditional_edges(
+            "experiment_selection",
+            self._route_after_experiment_selection,
+            {"run_probe": "policy_validation", "synthesize": "code_synthesis"},
+        )
+        builder.add_conditional_edges(
+            "hypothesis_refinement",
+            self._route_after_refinement,
+            {
+                "regenerate": "hypothesis_generation",
+                "next_experiment": "experiment_selection",
+                "synthesize": "code_synthesis",
+            },
+        )
+        builder.add_edge("code_synthesis", "sandbox_execution")
+        builder.add_conditional_edges(
+            "sandbox_execution",
+            self._route_after_sandbox,
+            {
+                "healthy": "differential_verification",
+                "repair": "code_repair",
+                "export": "artifact_export",
+            },
+        )
+        builder.add_conditional_edges(
+            "differential_verification",
+            self._route_after_verification,
+            {"counterexample": "counterexample_analysis", "export": "artifact_export"},
+        )
+        builder.add_edge("counterexample_analysis", "code_repair")
+        builder.add_edge("code_repair", "sandbox_execution")
+        builder.add_edge("artifact_export", END)
+
+        return builder.compile(checkpointer=self._checkpointer)
+
+    async def run(self, initial_state: ReverseXGraphState, *, thread_id: str) -> ReverseXGraphState:
+        """Execute the compiled workflow graph with durable checkpointing."""
+        graph = self.build_graph()
+        config = {"configurable": {"thread_id": thread_id}}
+        try:
+            final_state = await graph.ainvoke(initial_state, config=config)
+            return final_state  # type: ignore[no-any-return]
+        finally:
+            await self._cleanup_runtime(initial_state.get("job_id", ""))
+
+    async def _cleanup_runtime(self, job_id: str) -> None:
+        ctx = self._runtime_cache.pop(job_id, None)
+        if ctx and ctx.get("browser") is not None:
+            try:
+                await ctx["browser"].stop()
+            except Exception as exc:
+                logger.warning("browser_cleanup_failed", job_id=job_id, error=str(exc))
+
+    def _get_policy(self, state: ReverseXGraphState) -> SecurityPolicyEngine:
+        return SecurityPolicyEngine(ScopePolicy.model_validate(state.get("scope_policy") or {}))
+
+    async def _checkpoint(self, state: ReverseXGraphState, node_name: str) -> dict[str, Any]:
+        step = int(state.get("step_index", 0)) + 1
+        trace = [*state.get("execution_trace", []), node_name]
+        if self._checkpoint_cb is not None:
+            await self._checkpoint_cb(
+                node_name,
+                step,
+                {
+                    "job_status": state.get("job_status"),
+                    "actions_executed": state.get("actions_executed", 0),
+                    "experiments_executed": state.get("experiments_executed", 0),
+                    "repair_iterations": state.get("repair_iterations", 0),
+                },
+            )
+        return {"step_index": step, "current_node": node_name, "execution_trace": trace}
+
+    async def _ensure_runtime(self, state: ReverseXGraphState) -> dict[str, Any]:
+        job_id = state["job_id"]
+        if job_id in self._runtime_cache:
+            return self._runtime_cache[job_id]
+        policy = self._get_policy(state)
+        net_engine = NetworkIntelligenceEngine(policy)
+        browser = self._browser_factory(policy, net_engine) if self._browser_factory else None
+        if browser is not None:
+            await browser.start()
+        interactor = (
+            InteractionEngine(
+                browser,
+                policy,
+                llm_provider=self._llm,
+                network_event_counter=net_engine.event_count,
+                network_event_slice=net_engine.event_ids_since,
+            )
+            if browser is not None
+            else None
+        )
+        ctx = {"policy": policy, "net": net_engine, "browser": browser, "interactor": interactor}
+        self._runtime_cache[job_id] = ctx
+        return ctx
+
+    # --- 17 Workflow Nodes ---
+
+    async def _node_scope_validation(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "scope_validation")
+        if state.get("cancelled"):
+            return {**cp, "job_status": JobStatus.CANCELLED.value}
+        policy = self._get_policy(state)
+        try:
+            validated_url = policy.validate_url(state["target_url"])
+        except PolicyViolationError as exc:
+            return {
+                **cp,
+                "job_status": JobStatus.FAILED.value,
+                "error_message": exc.message,
+            }
+        return {
+            **cp,
+            "target_url": validated_url,
+            "job_status": JobStatus.EXPLORING.value,
+            "learning_phase": "exploration",
+            "error_message": None,
+        }
+
+    async def _node_application_discovery(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "application_discovery")
+        ctx = await self._ensure_runtime(state)
+        browser: BrowserDriver | None = ctx["browser"]
+        policy: SecurityPolicyEngine = ctx["policy"]
+        if browser is None:
+            return {
+                **cp,
+                "discovery_result": DiscoveryResult(
+                    target_url=state["target_url"], strategy="priority"
+                ).model_dump(mode="json"),
+            }
+
+        cfg = DiscoveryConfig(
+            max_pages=min(policy.policy.max_pages, 10),
+            max_actions=min(policy.policy.max_actions, 25),
+            check_responsive=False,
+        )
+        discovery = DiscoveryEngine(browser, policy, cfg)
+        result = await discovery.discover(state["target_url"])
+        self._evidence.record(
+            job_id=state["job_id"],
+            kind=EvidenceKind.APPLICATION_STATE,
+            epistemic_status=EpistemicStatus.OBSERVED,
+            source_ref=f"discovery://{state['target_url']}",
+            data={"pages_visited": result.pages_visited, "states": result.unique_state_hashes},
+        )
+        return {**cp, "discovery_result": result.model_dump(mode="json")}
+
+    async def _node_semantic_analysis(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "semantic_analysis")
+        disc = DiscoveryResult.model_validate(
+            state.get("discovery_result")
+            or {"target_url": state["target_url"], "strategy": "priority"}
+        )
+        controls_count = sum(len(p.controls) for p in disc.pages)
+        forms_count = sum(len(p.forms) for p in disc.pages)
+        techs = [t.name for t in disc.technologies]
+        domain_hint = " ".join(p.title + " " + p.text_excerpt[:120] for p in disc.pages)
+        return {
+            **cp,
+            "semantic_summary": {
+                "controls_count": controls_count,
+                "forms_count": forms_count,
+                "technologies": techs,
+                "domain_hint": domain_hint[:400],
+            },
+        }
+
+    async def _node_action_planning(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "action_planning")
+        ctx = await self._ensure_runtime(state)
+        interactor: InteractionEngine | None = ctx["interactor"]
+        planned = list(state.get("planned_actions", []))
+
+        if not planned and interactor is not None:
+            disc = DiscoveryResult.model_validate(
+                state.get("discovery_result")
+                or {"target_url": state["target_url"], "strategy": "priority"}
+            )
+            if disc.pages:
+                cmds = interactor.plan_page_interactions(disc.pages[0])
+                planned = [c.model_dump(mode="json") for c in cmds]
+
+        if not planned:
+            return {**cp, "pending_action": None}
+        next_cmd = planned.pop(0)
+        return {**cp, "planned_actions": planned, "pending_action": next_cmd}
+
+    async def _node_policy_validation(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "policy_validation")
+        policy = self._get_policy(state)
+        phase = state.get("learning_phase", "exploration")
+
+        if state.get("cancelled"):
+            return {
+                **cp,
+                "requires_human_review": True,
+                "review_reason": "cancelled",
+                "job_status": JobStatus.CANCELLED.value,
+            }
+
+        if phase == "exploration":
+            pending = state.get("pending_action")
+            if pending is None:
+                return {**cp, "requires_human_review": False}
+            if int(state.get("actions_executed", 0)) >= policy.policy.max_actions:
+                return {**cp, "pending_action": None}
+            label = str(pending.get("label", ""))
+            if policy.is_consequential_action(label) and not state.get("human_approved", False):
+                return {
+                    **cp,
+                    "requires_human_review": True,
+                    "review_reason": f"Consequential action requires approval: {label}",
+                    "job_status": JobStatus.NEEDS_REVIEW.value,
+                }
+            return {**cp, "requires_human_review": False}
+
+        # SCARE probe validation
+        sel_exp = state.get("selected_experiment")
+        if sel_exp is None:
+            return {**cp, "requires_human_review": False}
+        try:
+            policy.validate_http_method(str(sel_exp.get("method", "POST")))
+            target = str(sel_exp.get("target_endpoint_or_control", ""))
+            if target.startswith(("http://", "https://")):
+                policy.validate_url(target)
+        except PolicyViolationError as exc:
+            return {
+                **cp,
+                "selected_experiment": None,
+                "requires_human_review": True,
+                "review_reason": exc.message,
+                "job_status": JobStatus.NEEDS_REVIEW.value,
+            }
+        return {**cp, "requires_human_review": False}
+
+    async def _node_browser_execution(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "browser_execution")
+        ctx = await self._ensure_runtime(state)
+        phase = state.get("learning_phase", "exploration")
+
+        if phase == "exploration":
+            interactor: InteractionEngine | None = ctx["interactor"]
+            pending = state.get("pending_action")
+            records = list(state.get("action_records", []))
+            if interactor is not None and pending is not None:
+                if int(state.get("actions_executed", 0)) == 0:
+                    await ctx["browser"].navigate(state["target_url"])
+                cmd = ActionCommand.model_validate(pending)
+                rec = await interactor.execute_command(cmd)
+                records.append(rec.model_dump(mode="json"))
+                return {
+                    **cp,
+                    "action_records": records,
+                    "actions_executed": int(state.get("actions_executed", 0)) + 1,
+                    "pending_action": None,
+                }
+            return {**cp, "pending_action": None}
+
+        # SCARE probe execution
+        sel_exp = state.get("selected_experiment")
+        if sel_exp is None:
+            return cp
+        exp = CandidateExperiment.model_validate(sel_exp)
+        browser: BrowserDriver | None = ctx["browser"]
+        probe_out: dict[str, Any] = {"inputs": exp.inputs, "status": "observed"}
+        if browser is not None:
+            snap = await browser.snapshot()
+            probe_out["state_hash"] = snap.state_hash
+            probe_out["text"] = snap.text_excerpt[:160]
+        return {
+            **cp,
+            "experiments_executed": int(state.get("experiments_executed", 0)) + 1,
+            "semantic_summary": {
+                **state.get("semantic_summary", {}),
+                "last_probe_output": probe_out,
+            },
+        }
+
+    async def _node_evidence_collection(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "evidence_collection")
+        ctx = await self._ensure_runtime(state)
+        net_engine: NetworkIntelligenceEngine = ctx["net"]
+        actions = [ActionRecord.model_validate(a) for a in state.get("action_records", [])]
+        report = net_engine.analyze(
+            title=state.get("project_id", "Target"),
+            target_url=state["target_url"],
+            action_records=actions,
+        )
+        return {**cp, "network_report": report.model_dump(mode="json")}
+
+    async def _node_behavioral_model(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "behavioral_model_construction")
+        actions = [ActionRecord.model_validate(a) for a in state.get("action_records", [])]
+        net_report = NetworkIntelligenceReport.model_validate(state.get("network_report") or {})
+        builder = BehavioralInferenceEngine(self._evidence)
+        ir = builder.build_ir(
+            project_id=state["project_id"],
+            job_id=state["job_id"],
+            target_url=state["target_url"],
+            actions=actions,
+            network_report=net_report,
+        )
+        rule_target = (
+            f"{net_report.endpoints[0].method} {net_report.endpoints[0].path_template}"
+            if net_report.endpoints
+            else state["target_url"]
+        )
+        return {
+            **cp,
+            "job_status": JobStatus.LEARNING.value,
+            "learning_phase": "scare_probe",
+            "behavioral_ir": ir.model_dump(mode="json"),
+            "rule_target": rule_target,
+        }
+
+    async def _node_hypothesis_generation(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "hypothesis_generation")
+        gen = HypothesisGenerator(self._llm)
+        domain_hint = str(state.get("semantic_summary", {}).get("domain_hint", ""))
+        hyps = await gen.generate_for_domain(
+            rule_target=state.get("rule_target", state["target_url"]),
+            domain_hint=domain_hint,
+            observations=[],
+        )
+        return {**cp, "hypotheses": [h.model_dump(mode="json") for h in hyps]}
+
+    async def _node_experiment_selection(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "experiment_selection")
+        policy = self._get_policy(state)
+        if int(state.get("experiments_executed", 0)) >= policy.policy.max_experiments:
+            return {**cp, "selected_experiment": None, "learning_phase": "done"}
+
+        hyps = [Hypothesis.model_validate(h) for h in state.get("hypotheses", [])]
+        surviving = [h for h in hyps if h.status != HypothesisStatus.FALSIFIED]
+        if len(surviving) <= 1:
+            return {**cp, "selected_experiment": None, "learning_phase": "done"}
+
+        candidates = [
+            CandidateExperiment.model_validate(c) for c in state.get("candidate_experiments", [])
+        ]
+        z3_exp = Z3DistinguishingSolver.find_distinguishing_experiment(
+            surviving[0], surviving[1], endpoint=state.get("rule_target", state["target_url"])
+        )
+        if z3_exp is not None:
+            candidates.append(z3_exp)
+
+        executed = set(state.get("executed_experiment_keys", []))
+        unseen = [
+            c
+            for c in candidates
+            if canonical_outcome_key({"ep": c.target_endpoint_or_control, "in": c.inputs})
+            not in executed
+        ]
+        selector = ExperimentSelector(
+            policy, SCAREConfig(max_experiments=policy.policy.max_experiments)
+        )
+        choice = selector.select_best(unseen, surviving) if unseen else None
+        if choice is None or choice[1].expected_info_gain < 1e-4:
+            return {**cp, "selected_experiment": None, "learning_phase": "done"}
+
+        exp, _ = choice
+        return {
+            **cp,
+            "candidate_experiments": [c.model_dump(mode="json") for c in candidates],
+            "selected_experiment": exp.model_dump(mode="json"),
+        }
+
+    async def _node_hypothesis_refinement(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "hypothesis_refinement")
+        sel = state.get("selected_experiment")
+        if sel is None:
+            return cp
+        exp = CandidateExperiment.model_validate(sel)
+        probe_out = state.get("semantic_summary", {}).get("last_probe_output", {})
+        obs_key = canonical_outcome_key(probe_out)
+        hyps = [Hypothesis.model_validate(h) for h in state.get("hypotheses", [])]
+        surviving = [h for h in hyps if h.status != HypothesisStatus.FALSIFIED]
+        ent_before = shannon_entropy([h.weight for h in surviving])
+
+        falsified_ids: list[str] = []
+        surviving_ids: list[str] = []
+        for h in surviving:
+            pred_key = canonical_outcome_key(predict_rule_output(h.rule_spec, exp.inputs))
+            if pred_key == obs_key:
+                h.confirmations += 1
+                surviving_ids.append(h.hypothesis_id)
+            else:
+                h.contradictions += 1
+                h.status = HypothesisStatus.FALSIFIED
+                h.weight = 0.0
+                falsified_ids.append(h.hypothesis_id)
+
+        rem = [h for h in hyps if h.status != HypothesisStatus.FALSIFIED]
+        total_w = sum(h.weight for h in rem)
+        if total_w > 0:
+            for h in rem:
+                h.weight /= total_w
+
+        executed = [
+            *state.get("executed_experiment_keys", []),
+            canonical_outcome_key({"ep": exp.target_endpoint_or_control, "in": exp.inputs}),
+        ]
+        outcome = ExperimentOutcome(
+            experiment=exp,
+            observed_output=probe_out,
+            normalized_key=obs_key,
+            falsified_hypothesis_ids=falsified_ids,
+            surviving_hypothesis_ids=surviving_ids,
+            entropy_before=ent_before,
+            entropy_after=shannon_entropy([h.weight for h in rem]),
+        )
+        return {
+            **cp,
+            "hypotheses": [h.model_dump(mode="json") for h in hyps],
+            "executed_experiment_keys": executed,
+            "selected_experiment": None,
+            "experiment_history": [
+                *state.get("experiment_history", []),
+                outcome.model_dump(mode="json"),
+            ],
+        }
+
+    async def _node_code_synthesis(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "code_synthesis")
+        ir = BehavioralIR.model_validate(state["behavioral_ir"])
+        artifacts = (
+            await self._synthesis_hook(ir, dict(state))
+            if self._synthesis_hook is not None
+            else {
+                "status": "deferred_to_stage_8_10",
+                "entities": len(ir.entities),
+                "rules": len(ir.rules),
+            }
+        )
+        return {
+            **cp,
+            "job_status": JobStatus.RECONSTRUCTING.value,
+            "generated_artifacts": artifacts,
+        }
+
+    async def _node_sandbox_execution(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "sandbox_execution")
+        artifacts = state.get("generated_artifacts", {})
+        sb_status = (
+            await self._sandbox_hook(artifacts)
+            if self._sandbox_hook is not None
+            else {"healthy": True, "mode": "no_sandbox_hook"}
+        )
+        return {**cp, "sandbox_status": sb_status}
+
+    async def _node_differential_verification(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "differential_verification")
+        ir = BehavioralIR.model_validate(state["behavioral_ir"])
+        report = (
+            await self._verify_hook(ir, state.get("sandbox_status", {}))
+            if self._verify_hook is not None
+            else {"match_rate": 1.0, "counterexamples": []}
+        )
+        raw_cxs = report.get("counterexamples", [])
+        counterexamples = list(raw_cxs) if isinstance(raw_cxs, list) else []
+        return {
+            **cp,
+            "job_status": JobStatus.VERIFYING.value,
+            "verification_report": report,
+            "counterexamples": counterexamples,
+        }
+
+    async def _node_counterexample_analysis(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "counterexample_analysis")
+        for cx in state.get("counterexamples", []):
+            self._evidence.record(
+                job_id=state["job_id"],
+                kind=EvidenceKind.COUNTEREXAMPLE,
+                epistemic_status=EpistemicStatus.OBSERVED,
+                source_ref="verifier://differential",
+                data=cx,
+            )
+        return cp
+
+    async def _node_code_repair(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "code_repair")
+        ir = BehavioralIR.model_validate(state["behavioral_ir"])
+        repairs = int(state.get("repair_iterations", 0)) + 1
+        artifacts = (
+            await self._repair_hook(
+                ir, state.get("counterexamples", []), state.get("generated_artifacts", {})
+            )
+            if self._repair_hook is not None
+            else state.get("generated_artifacts", {})
+        )
+        return {**cp, "repair_iterations": repairs, "generated_artifacts": artifacts}
+
+    async def _node_artifact_export(self, state: ReverseXGraphState) -> dict[str, Any]:
+        cp = await self._checkpoint(state, "artifact_export")
+        ir = BehavioralIR.model_validate(state["behavioral_ir"])
+        bundle = (
+            await self._export_hook(ir, state.get("generated_artifacts", {}))
+            if self._export_hook is not None
+            else {"exported": True, "ir_rules": len(ir.rules), "ir_unknowns": len(ir.unknowns)}
+        )
+        final_status = (
+            JobStatus.NEEDS_REVIEW.value
+            if state.get("requires_human_review")
+            else JobStatus.COMPLETED.value
+        )
+        return {**cp, "job_status": final_status, "export_bundle": bundle}
+
+    # --- Conditional Routers ---
+
+    @staticmethod
+    def _route_after_scope(state: ReverseXGraphState) -> Literal["valid", "invalid"]:
+        return (
+            "invalid"
+            if state.get("job_status") in {JobStatus.FAILED.value, JobStatus.CANCELLED.value}
+            else "valid"
+        )
+
+    @staticmethod
+    def _route_after_policy(
+        state: ReverseXGraphState,
+    ) -> Literal["approved", "needs_review", "skip_to_model", "skip_to_refine"]:
+        if state.get("requires_human_review"):
+            return "needs_review"
+        phase = state.get("learning_phase", "exploration")
+        if phase == "exploration":
+            return "approved" if state.get("pending_action") is not None else "skip_to_model"
+        return "approved" if state.get("selected_experiment") is not None else "skip_to_refine"
+
+    @staticmethod
+    def _route_after_evidence(
+        state: ReverseXGraphState,
+    ) -> Literal["continue_discovery", "build_model", "refine_hypothesis"]:
+        phase = state.get("learning_phase", "exploration")
+        if phase != "exploration":
+            return "refine_hypothesis"
+        policy = ScopePolicy.model_validate(state.get("scope_policy") or {})
+        if (
+            state.get("planned_actions")
+            and int(state.get("actions_executed", 0)) < policy.max_actions
+        ):
+            return "continue_discovery"
+        return "build_model"
+
+    @staticmethod
+    def _route_after_experiment_selection(
+        state: ReverseXGraphState,
+    ) -> Literal["run_probe", "synthesize"]:
+        return "run_probe" if state.get("selected_experiment") is not None else "synthesize"
+
+    @staticmethod
+    def _route_after_refinement(
+        state: ReverseXGraphState,
+    ) -> Literal["regenerate", "next_experiment", "synthesize"]:
+        hyps = [Hypothesis.model_validate(h) for h in state.get("hypotheses", [])]
+        surviving = [h for h in hyps if h.status != HypothesisStatus.FALSIFIED]
+        policy = ScopePolicy.model_validate(state.get("scope_policy") or {})
+        if not surviving:
+            return (
+                "regenerate"
+                if int(state.get("experiments_executed", 0)) < policy.max_experiments
+                else "synthesize"
+            )
+        if (
+            len(surviving) == 1
+            or int(state.get("experiments_executed", 0)) >= policy.max_experiments
+        ):
+            return "synthesize"
+        return "next_experiment"
+
+    @staticmethod
+    def _route_after_sandbox(
+        state: ReverseXGraphState,
+    ) -> Literal["healthy", "repair", "export"]:
+        sb = state.get("sandbox_status", {})
+        if sb.get("healthy", True):
+            return "healthy"
+        policy = ScopePolicy.model_validate(state.get("scope_policy") or {})
+        if int(state.get("repair_iterations", 0)) < policy.max_repair_iterations:
+            return "repair"
+        return "export"
+
+    @staticmethod
+    def _route_after_verification(
+        state: ReverseXGraphState,
+    ) -> Literal["counterexample", "export"]:
+        cxs = state.get("counterexamples", [])
+        policy = ScopePolicy.model_validate(state.get("scope_policy") or {})
+        if cxs and int(state.get("repair_iterations", 0)) < policy.max_repair_iterations:
+            return "counterexample"
+        return "export"

@@ -1,0 +1,367 @@
+"""Playwright + CDP browser driver for autonomous UI/state discovery and interaction."""
+
+from collections.abc import Awaitable, Callable
+from pathlib import Path
+from typing import Any, Literal
+from urllib.parse import urlparse
+
+from playwright.async_api import (
+    Browser,
+    BrowserContext,
+    CDPSession,
+    Page,
+    Playwright,
+    Route,
+    async_playwright,
+)
+from playwright.async_api import (
+    Request as PWRequest,
+)
+from playwright.async_api import (
+    Response as PWResponse,
+)
+
+from core.discovery.state_hasher import compute_state_hash
+from core.discovery.tech_detector import detect_technologies
+from core.domain.discovery import (
+    ControlKind,
+    DiscoveredControl,
+    DiscoveredForm,
+    PageSnapshot,
+    ResponsiveLayoutCheck,
+    StorageKeyMetadata,
+)
+from core.exceptions import PolicyViolationError
+from core.logging import get_logger
+from core.security.policy import SecurityPolicyEngine
+
+logger = get_logger(__name__)
+
+_DOM_EXTRACTION_JS = Path(__file__).with_name("dom_extract.js").read_text(encoding="utf-8")
+
+NetworkHook = Callable[[dict[str, Any]], Awaitable[None]]
+
+
+class PlaywrightBrowserDriver:
+    """Async Playwright + CDP driver enforcing scope policy and secret redaction."""
+
+    def __init__(
+        self,
+        policy_engine: SecurityPolicyEngine,
+        *,
+        headless: bool = True,
+        on_network_event: NetworkHook | None = None,
+    ) -> None:
+        self._policy = policy_engine
+        self._headless = headless
+        self._on_network_event = on_network_event
+        self._playwright: Playwright | None = None
+        self._browser: Browser | None = None
+        self._context: BrowserContext | None = None
+        self._page: Page | None = None
+        self._cdp: CDPSession | None = None
+        self._pending_requests: dict[int, dict[str, Any]] = {}
+
+    async def start(self) -> None:
+        """Start Playwright Chromium browser and attach CDP & policy route interception."""
+        self._playwright = await async_playwright().start()
+        self._browser = await self._playwright.chromium.launch(headless=self._headless)
+        self._context = await self._browser.new_context(viewport={"width": 1280, "height": 800})
+        self._page = await self._context.new_page()
+        self._cdp = await self._context.new_cdp_session(self._page)
+
+        await self._page.route("**/*", self._handle_route)
+        self._page.on("request", self._on_request)
+        self._page.on("response", self._on_response)
+
+    async def stop(self) -> None:
+        """Cleanly close browser, context, and Playwright runtime."""
+        if self._context is not None:
+            await self._context.close()
+        if self._browser is not None:
+            await self._browser.close()
+        if self._playwright is not None:
+            await self._playwright.stop()
+        self._context = None
+        self._browser = None
+        self._playwright = None
+        self._page = None
+        self._cdp = None
+
+    async def _handle_route(self, route: Route) -> None:
+        url = route.request.url
+        if url.startswith("data:") or url.startswith("blob:"):
+            await route.continue_()
+            return
+        try:
+            self._policy.validate_url(url)
+            self._policy.validate_http_method(route.request.method)
+            await route.continue_()
+        except PolicyViolationError as exc:
+            logger.warning("playwright_blocked_request", url=url, reason=exc.message)
+            await route.abort("blockedbyclient")
+
+    def _on_request(self, request: PWRequest) -> None:
+        self._pending_requests[id(request)] = {
+            "url": request.url,
+            "method": request.method,
+            "resource_type": request.resource_type,
+            "headers": dict(request.headers),
+            "post_data": request.post_data,
+        }
+
+    async def _on_response(self, response: PWResponse) -> None:
+        if self._on_network_event is None:
+            return
+        req_info = self._pending_requests.pop(id(response.request), None) or {
+            "url": response.request.url,
+            "method": response.request.method,
+            "resource_type": response.request.resource_type,
+            "headers": dict(response.request.headers),
+            "post_data": response.request.post_data,
+        }
+        body_text: str | None = None
+        ctype = response.headers.get("content-type", "")
+        if "json" in ctype or "text" in ctype or "graphql" in ctype:
+            try:
+                body_text = (await response.text())[:16384]
+            except Exception:
+                body_text = None
+        await self._on_network_event(
+            {
+                **req_info,
+                "status": response.status,
+                "response_headers": dict(response.headers),
+                "content_type": ctype,
+                "response_body": body_text,
+            }
+        )
+
+    def _require_page(self) -> Page:
+        if self._page is None:
+            raise RuntimeError("PlaywrightBrowserDriver has not been started")
+        return self._page
+
+    async def navigate(self, url: str, *, timeout_ms: int = 15000) -> PageSnapshot:
+        """Navigate safely to an authorized URL and capture a full PageSnapshot."""
+        validated = self._policy.validate_url(url)
+        page = self._require_page()
+        await page.goto(validated, wait_until="domcontentloaded", timeout=timeout_ms)
+        await page.wait_for_timeout(150)
+        return await self.snapshot()
+
+    async def click_selector(self, selector: str, *, timeout_ms: int = 5000) -> PageSnapshot:
+        page = self._require_page()
+        await page.locator(selector).first.click(timeout=timeout_ms)
+        await page.wait_for_timeout(150)
+        return await self.snapshot()
+
+    async def fill_selector(
+        self, selector: str, value: str, *, timeout_ms: int = 5000
+    ) -> PageSnapshot:
+        page = self._require_page()
+        await page.locator(selector).first.fill(value, timeout=timeout_ms)
+        await page.wait_for_timeout(100)
+        return await self.snapshot()
+
+    async def select_option(
+        self, selector: str, value: str, *, timeout_ms: int = 5000
+    ) -> PageSnapshot:
+        page = self._require_page()
+        await page.locator(selector).first.select_option(value, timeout=timeout_ms)
+        await page.wait_for_timeout(100)
+        return await self.snapshot()
+
+    async def set_checkbox_or_switch(
+        self, selector: str, checked: bool, *, timeout_ms: int = 5000
+    ) -> PageSnapshot:
+        page = self._require_page()
+        loc = page.locator(selector).first
+        role = (await loc.get_attribute("role")) or ""
+        if role.lower() == "switch":
+            current = (await loc.get_attribute("aria-checked")) == "true"
+            if current != checked:
+                await loc.click(timeout=timeout_ms)
+        else:
+            await loc.set_checked(checked, timeout=timeout_ms)
+        await page.wait_for_timeout(100)
+        return await self.snapshot()
+
+    async def set_slider(
+        self, selector: str, value: float, *, timeout_ms: int = 5000
+    ) -> PageSnapshot:
+        page = self._require_page()
+        loc = page.locator(selector).first
+        await loc.evaluate(
+            """(el, val) => {
+                el.value = String(val);
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+            }""",
+            value,
+            timeout=timeout_ms,
+        )
+        await page.wait_for_timeout(100)
+        return await self.snapshot()
+
+    async def check_responsive_layouts(self) -> list[ResponsiveLayoutCheck]:
+        """Measure desktop and mobile layout behavior without mutating page state."""
+        page = self._require_page()
+        checks: list[ResponsiveLayoutCheck] = []
+        original_viewport = page.viewport_size or {"width": 1280, "height": 800}
+
+        viewports: tuple[tuple[Literal["desktop", "mobile"], int, int], ...] = (
+            ("desktop", 1280, 800),
+            ("mobile", 390, 844),
+        )
+        for name, width, height in viewports:
+            await page.set_viewport_size({"width": width, "height": height})
+            metrics = await page.evaluate(
+                """() => ({
+                    scrollWidth: document.documentElement.scrollWidth,
+                    visibleControls: Array.from(document.querySelectorAll('a,button,input,select'))
+                        .filter(el => {
+                            const r = el.getBoundingClientRect();
+                            return r.width > 0 && r.height > 0;
+                        }).length
+                })"""
+            )
+            checks.append(
+                ResponsiveLayoutCheck(
+                    viewport_name=name,
+                    width=width,
+                    height=height,
+                    scroll_width=int(metrics["scrollWidth"]),
+                    has_horizontal_overflow=int(metrics["scrollWidth"]) > width,
+                    visible_controls_count=int(metrics["visibleControls"]),
+                )
+            )
+        await page.set_viewport_size(original_viewport)
+        return checks
+
+    async def evaluate_readonly(self, expression: str) -> Any:
+        page = self._require_page()
+        return await page.evaluate(expression)
+
+    async def snapshot(self) -> PageSnapshot:
+        """Extract DOM controls, forms, ARIA summary, technologies, and redacted storage."""
+        page = self._require_page()
+        raw = await page.evaluate(_DOM_EXTRACTION_JS)
+        url = page.url
+        parsed = urlparse(url)
+        route_path = parsed.path or "/"
+        if parsed.fragment and parsed.fragment.startswith("/"):
+            route_path = parsed.fragment
+
+        controls = [
+            DiscoveredControl(
+                control_id=c["control_id"],
+                kind=ControlKind(c["kind"]),
+                tag=c["tag"],
+                role=c["role"],
+                name=c["name"],
+                text=c["text"],
+                selector=c["selector"],
+                fallback_selectors=c["fallback_selectors"],
+                input_type=c["input_type"],
+                value=c["value"],
+                placeholder=c["placeholder"],
+                options=c["options"],
+                min_value=c["min_value"],
+                max_value=c["max_value"],
+                step_value=c["step_value"],
+                checked=c["checked"],
+                disabled=c["disabled"],
+                visible=c["visible"],
+                href=c["href"],
+                form_id=c["form_id"],
+                computed_style=c["computed_style"],
+                attributes=c["attributes"],
+            )
+            for c in raw["controls"]
+        ]
+        forms = [DiscoveredForm(**f) for f in raw["forms"]]
+        technologies = detect_technologies(
+            html_snippet=raw["html_snippet"],
+            scripts=raw["scripts"],
+            stylesheets=raw["stylesheets"],
+            runtime_markers=raw["runtime_markers"],
+        )
+
+        # Redacted cookies and browser storage metadata
+        storage_meta: list[StorageKeyMetadata] = []
+        if self._context is not None:
+            for cookie in await self._context.cookies([url]):
+                storage_meta.append(
+                    StorageKeyMetadata(
+                        storage_type="cookie",
+                        key=cookie["name"],
+                        value_redacted=True,
+                        value_preview="[REDACTED]",
+                        value_length=len(cookie.get("value", "")),
+                        attributes={
+                            "domain": cookie.get("domain"),
+                            "httpOnly": cookie.get("httpOnly"),
+                            "secure": cookie.get("secure"),
+                            "sameSite": cookie.get("sameSite"),
+                        },
+                    )
+                )
+        for item in raw.get("local_keys", []):
+            storage_meta.append(
+                StorageKeyMetadata(
+                    storage_type="local_storage",
+                    key=item["key"],
+                    value_redacted=True,
+                    value_preview="[REDACTED]",
+                    value_length=int(item["length"]),
+                )
+            )
+        for item in raw.get("session_keys", []):
+            storage_meta.append(
+                StorageKeyMetadata(
+                    storage_type="session_storage",
+                    key=item["key"],
+                    value_redacted=True,
+                    value_preview="[REDACTED]",
+                    value_length=int(item["length"]),
+                )
+            )
+
+        # Accessibility summary from discovered roles + names
+        a11y_summary = [
+            {
+                "role": c.role or c.tag,
+                "name": c.name,
+                "kind": c.kind.value,
+                "disabled": c.disabled,
+            }
+            for c in controls
+            if c.visible
+        ][:100]
+
+        state_hash = compute_state_hash(
+            route_path=route_path,
+            title=raw["title"],
+            controls=controls,
+            dialogs_open=raw["dialogs_open"],
+            text_excerpt=raw["text_excerpt"],
+        )
+
+        return PageSnapshot(
+            url=url,
+            route_path=route_path,
+            title=raw["title"],
+            state_hash=state_hash,
+            dom_depth=raw["dom_depth"],
+            dom_node_count=raw["dom_node_count"],
+            accessibility_summary=a11y_summary,
+            controls=controls,
+            forms=forms,
+            dialogs_open=raw["dialogs_open"],
+            scripts=raw["scripts"],
+            stylesheets=raw["stylesheets"],
+            technologies=technologies,
+            storage_metadata=storage_meta,
+            text_excerpt=raw["text_excerpt"],
+        )
