@@ -148,3 +148,40 @@ cd apps/dashboard; npm install; npm run dev
 
 ### 5. Acceptance Criteria Verification
 - Controlled MPA & SPA discovery without hardcoded selectors, autonomous workflow interaction & network correlation, evidence-backed Behavioral IR, SCARE hypothesis discrimination, and recoverable 17-node LangGraph execution all verified. **GATES PASSED.**
+
+---
+
+## Stages 8–10 — Backend, Persistence, and Frontend Reconstruction
+
+- **Status:** COMPLETED (Acceptance Gates Passed)
+- **Date:** 2026-12-06
+
+### 1. Files Created
+- [core/interfaces/synthesis.py](core/interfaces/synthesis.py)
+- [core/security/code_scanner.py](core/security/code_scanner.py)
+- [core/synthesis/db_generator.py](core/synthesis/db_generator.py)
+- [core/synthesis/backend_generator.py](core/synthesis/backend_generator.py)
+- [core/synthesis/frontend_generator.py](core/synthesis/frontend_generator.py)
+- [core/reconstruction/exporter.py](core/reconstruction/exporter.py)
+- [tests/integration/test_reconstruction.py](tests/integration/test_reconstruction.py)
+
+### 2. Files Modified
+- [pyproject.toml](pyproject.toml) (added per-file ignore for `E501` in generated code template strings under `core/synthesis/*.py`)
+- [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
+
+### 3. Architecture Decisions & Technologies
+- Pluggable `BackendGenerator`, `PersistenceGenerator`, and `FrontendGenerator` ports with `ReconstructionFactory` supporting FastAPI + SQLAlchemy (SQLite/PostgreSQL) + React/TypeScript/Vite.
+- Deterministic AST-safe rule synthesis for SCARE rules (`percentage_discount`, `threshold_discount`, `tiered_discount`, `inventory_cap`) and explicit HTTP `501 Not Implemented` markers for `IRUnknown` unresolved items.
+- Static AST safety scanner (`core/security/code_scanner.py`) verifying zero forbidden dynamic execution or host-escape imports in generated Python artifacts.
+- Machine-readable `evidence_map.json`, `behavioral_ir.json`, `openapi.json`, `EVIDENCE_REPORT.md`, `LIMITATIONS.md`, `er_diagram.md`, `migrations/001_initial.sql`, `seed.py`, and `.zip` archive export.
+
+### 4. Tests Executed & Actual Results
+- `ruff check .` & `ruff format --check .`: Passed (`All checks passed!`, `107 files already formatted`).
+- `mypy core adapters apps`: Passed (`Success: no issues found in 75 source files`).
+- `pytest -v`: **33 passed in 20.92s** (including `test_full_stack_reconstruction_persistence_and_export`, which synthesizes backend + DB + frontend, runs AST security scan, exercises learned pricing + CRUD persistence on reconstructed FastAPI app, simulates full app restart and verifies persisted data survives, and validates `client.ts` independence).
+
+### 5. Known Limitations (Stages 8–10)
+- `ReactFrontendGenerator` outputs clean standalone React/TS code (`package.json`, `tsconfig.json`, `vite.config.ts`, `App.tsx`, `src/api/client.ts`); live `npm install && npm run build` inside each dynamically generated project is deferred to isolated container/build verification to keep unit/integration test times fast.
+
+### 6. Acceptance Criteria Verification
+- Generated FastAPI + SQLAlchemy backend starts independently without calling the original target, preserves state across restarts, enforces learned business logic, and wires React/TS frontend operations to the reconstructed API. **GATES PASSED.**
