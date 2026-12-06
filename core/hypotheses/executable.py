@@ -135,10 +135,12 @@ def predict_rule_output(spec: ExecutableRuleSpec, inputs: dict[str, Any]) -> dic
         cur = str(inputs.get("current_state", ""))
         allowed_from = [str(s) for s in p.get("allowed_from", [])]
         accepted = cur in allowed_from
+        if not accepted:
+            return {"accepted": False, "status_code": 409}
         return {
-            "accepted": accepted,
-            "next_state": p.get("next_state", cur) if accepted else cur,
-            "status_code": 200 if accepted else 409,
+            "accepted": True,
+            "next_state": p.get("next_state", cur),
+            "status_code": 200,
         }
 
     if spec.rule_kind == "flat_fee":

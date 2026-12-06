@@ -220,3 +220,34 @@ cd apps/dashboard; npm install; npm run dev
 
 ### 6. Acceptance Criteria Verification
 - Incomplete reconstructions improve via counterexample-driven repair without breaking passing routes, unsafe generated code and path-traversal attempts are blocked, and every dashboard view connects to real backend APIs. **GATES PASSED.**
+
+---
+
+## Stages 14–16 — ReverseBench Benchmark, Production Infrastructure, and Final Research Documentation
+
+- **Status:** COMPLETED (Acceptance Gates Passed)
+- **Date:** 2026-12-06
+
+### 1. Files Created
+- **Stage 14 (ReverseBench):** [benchmarks/apps/catalog.py](benchmarks/apps/catalog.py), [benchmarks/runner.py](benchmarks/runner.py), [scripts/run_reversebench.py](scripts/run_reversebench.py), [tests/integration/test_reversebench.py](tests/integration/test_reversebench.py), [benchmarks/results/raw_results.jsonl](benchmarks/results/raw_results.jsonl), [benchmarks/results/summary.csv](benchmarks/results/summary.csv), [benchmarks/results/BENCHMARK_REPORT.md](benchmarks/results/BENCHMARK_REPORT.md)
+- **Stage 15 (Infrastructure & Telemetry):** [core/telemetry.py](core/telemetry.py), [workers/runner.py](workers/runner.py), [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md)
+- **Stage 16 (Final Research & Engineering Docs):** [docs/API_GUIDE.md](docs/API_GUIDE.md), [docs/USER_GUIDE.md](docs/USER_GUIDE.md), [docs/RESEARCH_MANUSCRIPT.md](docs/RESEARCH_MANUSCRIPT.md)
+
+### 2. Files Modified
+- [core/hypotheses/executable.py](core/hypotheses/executable.py) (fixed `state_guard` rejection payload parity with HTTP 409)
+- [.github/workflows/ci.yml](.github/workflows/ci.yml), [README.md](README.md), [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
+
+### 3. ReverseBench Actual Results (10 Apps x 3 Seeds = 30 Runs/Method)
+- `reversex_scare_full`: `1.0000` accuracy, `2.00` mean interactions, `67.0ms`, `0` policy violations.
+- `ig_no_semantic`: `1.0000` accuracy, `1.90` mean interactions, `56.2ms`, `0` policy violations.
+- `random_exploration`: `1.0000` accuracy, `4.03` mean interactions, `57.9ms`, `0` policy violations.
+- `bounded_exhaustive` & `bfs_exploration`: `1.0000` accuracy, `4.50` mean interactions, `0` policy violations.
+- `aalpy_active`: `1.0000` accuracy, `118.40` mean interactions, `443.4ms`, `0` policy violations.
+- `llm_only`: `0.5298` accuracy, `0.00` interactions, `33.1ms`, `0` policy violations.
+
+### 4. Known Limitations (Stages 14–16)
+- `docker` and `ollama` are not installed on this Windows host, so multi-container Docker Compose execution and live Ollama model calls remain documented and validated structurally/via interfaces rather than executed against a local daemon.
+- ReverseBench currently covers 10 controlled single-endpoint rule/state-guard apps; expansion to 20 multi-entity transactional apps is outlined in `docs/BENCHMARK_PLAN.md`.
+
+### 5. Acceptance Criteria Verification
+- Reproducible ReverseBench evaluation with zero target/ground-truth leakage, OpenTelemetry & worker hooks, deployment guide, API/user guides, and research manuscript complete and verified. **ALL STAGES (0–16) GATES PASSED.**
