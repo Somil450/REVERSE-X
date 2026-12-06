@@ -11,7 +11,7 @@ def test_settings_defaults() -> None:
     cfg = Settings(_env_file=None)
     assert cfg.app_name == "REVERSE-X"
     assert cfg.default_max_actions >= 1
-    assert cfg.llm_provider == "mock"
+    assert cfg.llm_provider == "ollama"
 
 
 def test_settings_rejects_invalid_database_url() -> None:

@@ -141,7 +141,7 @@ async def test_incomplete_reconstruction_repairs_via_counterexamples(
     assert len(summary.attempts) >= 1
     assert summary.attempts[0].improved is True
     assert summary.attempts[0].regressed is False
-    assert any("Tiered discount" in r.name for r in ir.rules)
+    assert any("tiered_discount" in r.predicate_expr for r in ir.rules)
 
 
 async def test_sandbox_blocks_unsafe_generated_code_and_guardrails(tmp_path: Path) -> None:

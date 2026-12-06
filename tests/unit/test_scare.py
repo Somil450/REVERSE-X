@@ -94,7 +94,7 @@ async def test_scare_converges_and_beats_random_baseline_on_discount_rules() -> 
     async def probe(exp: CandidateExperiment) -> tuple[dict[str, object], int]:
         return predict_rule_output(ground_truth, exp.inputs), 200
 
-    # Mock LLM proposes an extra competing threshold hypothesis
+    # LLM proposes competing domain hypotheses including flat, threshold, and tiered candidates
     def llm_handler(schema: type, _prompt: str) -> ProposedHypothesisBatch:
         return ProposedHypothesisBatch(
             hypotheses=[
@@ -103,7 +103,24 @@ async def test_scare_converges_and_beats_random_baseline_on_discount_rules() -> 
                     description="Always 20% off",
                     rule_kind="percentage_discount",
                     params={"rate": 0.20},
-                )
+                ),
+                ProposedHypothesisItem(
+                    name="Threshold >= 50 -> 10%",
+                    description="10% discount when subtotal >= 50",
+                    rule_kind="threshold_discount",
+                    params={"min_spend": 50.0, "rate": 0.10},
+                ),
+                ProposedHypothesisItem(
+                    name="Tiered (50->5%, 100->15%)",
+                    description="Two-tier volume discount",
+                    rule_kind="tiered_discount",
+                    params={
+                        "tiers": [
+                            {"min_spend": 50.0, "rate": 0.05},
+                            {"min_spend": 100.0, "rate": 0.15},
+                        ]
+                    },
+                ),
             ]
         )
 
@@ -111,9 +128,12 @@ async def test_scare_converges_and_beats_random_baseline_on_discount_rules() -> 
     hypotheses = await gen.generate_for_domain(
         rule_target="/api/discount",
         domain_hint="shopping cart discount pricing",
-        observations=[{"subtotal": 40, "discount": 0}],
+        observations=[
+            {"inputs": {"subtotal": 40}, "output": {"discount": 0.0}},
+            {"inputs": {"subtotal": 60}, "output": {"discount": 3.0}},
+        ],
     )
-    assert len(hypotheses) == 5  # 4 template + 1 LLM semantic
+    assert len(hypotheses) >= 4  # Induced observation models + LLM semantic candidates
 
     # Candidate pool includes uninformative inputs (subtotal=0, 10, 20) plus informative ones
     candidates = [

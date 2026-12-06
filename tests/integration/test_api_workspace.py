@@ -79,6 +79,7 @@ async def test_end_to_end_job_execution_workspace_and_export(
     cfg = Settings(
         _env_file=None,
         app_env="test",
+        llm_provider="mock",
         database_url=f"sqlite+aiosqlite:///{db_file.as_posix()}",
         database_sync_url=f"sqlite:///{db_file.as_posix()}",
         generated_projects_dir=tmp_path / "generated",
