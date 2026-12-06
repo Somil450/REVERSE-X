@@ -217,6 +217,9 @@ async def test_stage_f_unseen_e2e_reconstruction_and_shutdown_independence(
             ws = ws_resp.json()
             assert len(ws["network_report"]["endpoints"]) >= 1
             assert len(ws["behavioral_ir"]["rules"]) >= 1
+            assert len(ws["behavioral_ir"]["boundary_intervals"]) >= 1
+            assert ws["behavioral_ir"]["boundary_intervals"][0]["resolved_exact"] is True
+            assert ws["behavioral_ir"]["boundary_intervals"][0]["resolved_value"] == 65.0
             assert ws["llm_tokens_used"] > 0
             assert len(llm_calls) >= 1
 
@@ -290,11 +293,23 @@ async def test_stage_f_unseen_e2e_reconstruction_and_shutdown_independence(
         assert health.status_code == 200
 
         low = await client.post("/api/freight/quote", json={"subtotal": 20.0})
+        below_false_62 = await client.post("/api/freight/quote", json={"subtotal": 62.0})
+        just_below = await client.post("/api/freight/quote", json={"subtotal": 64.99})
+        exact_edge = await client.post("/api/freight/quote", json={"subtotal": 65.0})
         high = await client.post("/api/freight/quote", json={"subtotal": 120.0})
         assert low.status_code == 200
+        assert below_false_62.status_code == 200
+        assert just_below.status_code == 200
+        assert exact_edge.status_code == 200
         assert high.status_code == 200
         assert low.json()["discount"] == 0.0
-        assert low.json()["total"] == 20.0
+        # Explicitly exposes the former 61.0 threshold defect:
+        assert below_false_62.json()["discount"] == 0.0
+        assert below_false_62.json()["eligible"] is False
+        assert just_below.json()["discount"] == 0.0
+        assert just_below.json()["eligible"] is False
+        assert exact_edge.json()["discount"] == 10.4
+        assert exact_edge.json()["eligible"] is True
         assert high.json()["discount"] == 19.2
         assert high.json()["total"] == 100.8
         assert high.json()["eligible"] is True

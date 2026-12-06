@@ -176,8 +176,12 @@ def test_unauthorized_actions_and_code_scanner_and_env_scrubbing(
     assert os.environ["OPENAI_API_KEY"] == "sk-secret-do-not-leak"
 
 
-def test_docker_sandbox_runner_hardened_cli_flags_and_host_detection() -> None:
-    runner = DockerSandboxRunner(image="python:3.12-slim", memory_limit="512m", cpu_limit="0.5")
+def test_docker_sandbox_runner_hardened_cli_flags_and_host_detection(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    runner = DockerSandboxRunner(
+        image="python:3.12-slim", memory_limit="512m", cpu_limit="0.5", exec_timeout_sec=2.0
+    )
     cmd = runner.build_run_command(backend_dir=Path("."), port=8009, name="rx_sb_test")
     assert "--network" in cmd and "none" in cmd
     assert "--read-only" in cmd
@@ -188,6 +192,30 @@ def test_docker_sandbox_runner_hardened_cli_flags_and_host_detection() -> None:
     if not runner.is_available():
         with pytest.raises(RuntimeError, match="Docker daemon/CLI is not installed"):
             runner.verify_available_or_raise()
+
+    # Verify AST scanner defense-in-depth + timeout cleanup path cleanly with mocked CLI
+    import subprocess
+
+    bdir = tmp_path / "b"
+    bdir.mkdir()
+    (bdir / "main.py").write_text("x = 1\n", encoding="utf-8")
+
+    monkeypatch.setattr(DockerSandboxRunner, "is_available", staticmethod(lambda: True))
+    monkeypatch.setattr(DockerSandboxRunner, "verify_available_or_raise", lambda self: None)
+    calls: list[list[str]] = []
+
+    def fake_run(args: list[str], **_kw: Any) -> Any:
+        calls.append(args)
+        if args[:3] == ["docker", "rm", "-f"]:
+            return subprocess.CompletedProcess(args, 0, stdout="", stderr="")
+        raise subprocess.TimeoutExpired(args, timeout=2.0)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    res = runner.run_isolated_command(
+        backend_dir=bdir, command=["python", "-c", "pass"], name="rx_to_test", timeout_sec=1.0
+    )
+    assert res["timed_out"] is True
+    assert any(c[:4] == ["docker", "rm", "-f", "rx_to_test"] for c in calls)
 
 
 @pytest.mark.asyncio

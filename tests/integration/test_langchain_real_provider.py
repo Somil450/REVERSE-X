@@ -180,3 +180,81 @@ async def test_real_langchain_http_provider_and_langgraph_workflow(
     assert final_state["llm_tokens_used"] >= 210
     assert "code_synthesis" in final_state["execution_trace"]
     assert "artifact_export" in final_state["execution_trace"]
+
+
+async def test_ollama_wire_protocol_tokens_and_fail_closed_behavior() -> None:
+    class _OllamaHandler(BaseHTTPRequestHandler):
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+        def do_POST(self) -> None:  # noqa: N802
+            body_raw = self.rfile.read(int(self.headers.get("Content-Length", "0"))).decode("utf-8")
+            if "error_500" in body_raw:
+                self.send_response(500)
+                self.end_headers()
+                self.wfile.write(b"backend failure")
+                return
+            out = json.dumps(
+                {
+                    "model": "qwen2.5:7b",
+                    "message": {
+                        "role": "assistant",
+                        "content": json.dumps(
+                            {
+                                "hypotheses": [
+                                    {
+                                        "name": "Ollama 14% Tier",
+                                        "description": "Inferred threshold",
+                                        "rule_kind": "threshold_discount",
+                                        "params": {"min_spend": 75.0, "rate": 0.14},
+                                        "expression": "",
+                                    }
+                                ]
+                            }
+                        ),
+                    },
+                    "prompt_eval_count": 48,
+                    "eval_count": 29,
+                    "done": True,
+                }
+            ).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(out)))
+            self.end_headers()
+            self.wfile.write(out)
+
+    srv = ThreadingHTTPServer(("127.0.0.1", 0), _OllamaHandler)
+    port = srv.server_address[1]
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    try:
+        provider = build_llm_provider(
+            Settings(
+                _env_file=None,
+                llm_provider="ollama",
+                llm_model="qwen2.5:7b",
+                ollama_base_url=f"http://127.0.0.1:{port}",
+            )
+        )
+        gen = HypothesisGenerator(provider)
+        hyps = await gen.generate_for_domain(
+            rule_target="POST /api/quote",
+            domain_hint="pricing quote",
+            observations=[
+                {"inputs": {"subtotal": 30}, "output": {"discount": 0.0}, "status_code": 200},
+                {"inputs": {"subtotal": 100}, "output": {"discount": 14.0}, "status_code": 200},
+            ],
+        )
+        assert gen.last_tokens_used == 77
+        assert provider.total_tokens_used == 77
+        assert any(h.source == "llm_semantic" for h in hyps)
+
+        # HTTP 500 must raise cleanly instead of falling back to MockLLMProvider
+        import httpx
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await provider.generate_text(system_prompt="test", user_prompt="error_500")
+    finally:
+        srv.shutdown()
+        srv.server_close()
