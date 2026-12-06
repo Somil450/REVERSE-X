@@ -138,8 +138,8 @@ Measured directly across **60 runs per method** (20 apps × seeds `[11, 22, 33]`
 | `llm_only` (2 passive seeds) | 60 | 0.7414 | +/- 0.0553 | 0.00 | 2.00 | 0 |
 
 **Key Findings:**
-- `reversex_scare_full` achieves **100% held-out accuracy** across all 20 applications (`dev`, `val`, and `eval`) with **36.4% fewer active interactions** than random exploration (`3.32` vs `5.22`), **44.2% fewer** than BFS (`5.95`), and **58.5% fewer** than budget-capped AALpy $L^*$ (`8.00`), while outperforming passive `llm_only` inference (`0.7414`, and `0.6794` on held-out `eval`).
-- **SCARE v2 & Boundary Discovery:** Combining 2-step Bellman lookahead, state-reset cost optimization, dynamic expansion, and Z3/binary boundary refinement (`core/learning/boundary_discovery.py`) cuts unseen threshold MAE by **99.6%** (`5.50` -> `0.022`) and achieves `0.9583` accuracy at lower effective cost (`4.87` vs `5.25` pure IG). See [BOUNDARY_DISCOVERY.md](BOUNDARY_DISCOVERY.md) and [SCARE_ALGORITHM_ANALYSIS.md](SCARE_ALGORITHM_ANALYSIS.md).
+- `reversex_scare_full` achieves **100% held-out accuracy** across the 20 ReverseBench applications (`dev`, `val`, and `eval`) with **36.4% fewer active interactions** than random exploration (`3.32` vs `5.22`), **44.2% fewer** than BFS (`5.95`), and **58.5% fewer** than budget-capped AALpy $L^*$ (`8.00`), while outperforming passive `llm_only` inference (`0.7414`, and `0.6794` on held-out `eval`).
+- **SCARE v2 & Expanded 16-Rule Generalization:** Combining 2-step Bellman lookahead, state-reset cost optimization, dynamic expansion, and Z3/binary boundary refinement (`core/learning/boundary_discovery.py`) cut threshold MAE on the initial 6-rule study (`5.50` -> `0.022`, `0.9583` vs `0.9167` acc). When expanded to **16 unseen targets × 3 seeds (`48` paired runs/method)** in [live_validation_scare_stats.json](benchmarks/results/live_validation_scare_stats.json), `scare_v2_enhanced` maintained superior boundary precision (`0.012` vs `0.833` MAE) while `pure_ig` achieved higher overall accuracy (`0.9688` vs `0.8750`) and lower cost (`4.29` vs `4.57`) across `integer_cap`, `piecewise_tiered`, and tight `exclusive_threshold` cases. See [BOUNDARY_DISCOVERY.md](BOUNDARY_DISCOVERY.md), [SCARE_ALGORITHM_ANALYSIS.md](SCARE_ALGORITHM_ANALYSIS.md), and [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md).
 
 ---
 
@@ -228,13 +228,13 @@ npm run dev
 Open **`http://localhost:5173`** (API docs available at **`http://127.0.0.1:8000/docs`**).
 
 ### 3. Run Full Verification Suite
-Verified passing across the entire repository:
+Verified passing across the repository (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
 ```powershell
 .\.venv\Scripts\ruff.exe check .                      # All checks passed
-.\.venv\Scripts\ruff.exe format --check .             # 147 files formatted
+.\.venv\Scripts\ruff.exe format --check .             # 152 files formatted
 .\.venv\Scripts\mypy.exe core adapters apps benchmarks # 90 source files, 0 errors
-.\.venv\Scripts\pytest.exe -v                         # 57 passed in 277.85s
-cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules)
+.\.venv\Scripts\pytest.exe -v                         # 58 passed in 947.49s
+cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules, 19.81s)
 ```
 
 ### 4. Run ReverseBench Evaluation
@@ -254,13 +254,16 @@ docker compose up --build -d
 - **Engineering & Architecture:** [Requirements](docs/REQUIREMENTS.md) · [Architecture](docs/ARCHITECTURE.md) · [HLD](docs/HLD.md) · [LLD](docs/LLD.md) · [Threat Model](docs/THREAT_MODEL.md)
 - **ADRs & Diagrams:** [ADR-001](docs/adr/ADR-001-modular-monolith-and-clean-architecture.md) · [ADR-002](docs/adr/ADR-002-provider-independent-llm-and-scare-grounding.md) · [ADR-003](docs/adr/ADR-003-epistemic-labeling-and-untrusted-target-isolation.md) · [Diagrams](docs/diagrams/component_diagram.md)
 - **Guides:** [API Guide](docs/API_GUIDE.md) · [User Guide](docs/USER_GUIDE.md) · [Deployment Guide](docs/DEPLOYMENT.md)
-- **v1.0 Audit & Verification Reports:** [Implementation Audit](IMPLEMENTATION_AUDIT.md) · [Boundary Discovery](BOUNDARY_DISCOVERY.md) · [SCARE Analysis](SCARE_ALGORITHM_ANALYSIS.md) · [Benchmark Methodology](BENCHMARK_METHODOLOGY.md) · [Real LLM Verification](REAL_LLM_VERIFICATION.md) · [E2E Verification](END_TO_END_VERIFICATION.md) · [Security Audit](SECURITY_AUDIT.md) · [Performance Report](PERFORMANCE_REPORT.md) · [Research Manuscript](RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
+- **v1.0 Audit & Verification Reports:** [Live Validation Report](LIVE_VALIDATION_REPORT.md) · [Implementation Audit](IMPLEMENTATION_AUDIT.md) · [Boundary Discovery](BOUNDARY_DISCOVERY.md) · [SCARE Analysis](SCARE_ALGORITHM_ANALYSIS.md) · [Benchmark Methodology](BENCHMARK_METHODOLOGY.md) · [Real LLM Verification](REAL_LLM_VERIFICATION.md) · [E2E Verification](END_TO_END_VERIFICATION.md) · [Security Audit](SECURITY_AUDIT.md) · [Performance Report](PERFORMANCE_REPORT.md) · [Research Manuscript](RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
 - **Research & Benchmarks:** [Prior Art](docs/PRIOR_ART.md) · [Research Gap (SCARE)](docs/RESEARCH_GAP.md) · [Benchmark Plan](docs/BENCHMARK_PLAN.md) · [Original Manuscript](docs/RESEARCH_MANUSCRIPT.md)
 
 ---
 
-## Known Limitations
+## Known Limitations & Release Status
 
-- **Host-Specific Runtime Checks:** `docker` and `ollama` are not installed on the local development host, and no external LLM API keys are configured in `.env`, so live container sandboxing (`DockerSandboxRunner` daemon runtime) and external hosted LLM calls remain blocked on this host. Native OpenAI-compatible & Ollama LangChain adapters were verified end-to-end against a local HTTP `/v1/chat/completions` test server, and hardened container arguments (`--network none`, `--read-only`, `--cap-drop=ALL`, non-root) plus subprocess scrubbing (`IsolatedSandboxRunner`) are verified.
-- **Public Exposure Gate:** Do not expose this API publicly until `DockerSandboxRunner` runs against a live Docker daemon with host-level network isolation and gateway TLS/auth.
+> **Release Readiness:** **NOT PRODUCTION-READY (`PARTIAL VALIDATION`).** Production readiness is blocked on this host until [`scripts/verify_docker_sandbox.py`](scripts/verify_docker_sandbox.py) passes against a live Docker Desktop Engine and real LLM inference is validated on a host with Ollama / RTX 3050 6 GB (or an active external API key). See [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md).
+
+- **Host-Specific Runtime Blockers (`BLOCKED`):** `docker` and `ollama` are not installed on this Windows/WSL2 host (`IsAdministrator = False`, active GPU `Intel(R) Iris(R) Xe Graphics` without RTX 3050 / `nvidia-smi`, `15.65 GB` RAM, `~74 KB/s` CDN download rate vs `2.02 GB` `OllamaSetup.exe`, and zero external LLM API keys set). Native OpenAI-compatible & Ollama LangChain adapters were verified end-to-end against local HTTP test servers without mock fallback, and `DockerSandboxRunner` CLI flags/timeout cleanup were verified in unit tests.
+- **Frozen v1.0 Functional Limitations (5-App Live Validation):** Under deterministic `llm_provider="mock"` validation across 5 newly authored unseen apps, `MediSlot` (`4/4`) and `FinSplit` (`4/4`) passed cleanly, while `TicketBox` (`6/8`: `floor_2dp` emission on `tiered_discount` and lower bound `min_qty=2` on `inventory_cap`), `CloudQuota` (`4/5`: missed secondary `'REVIEW'` transition source), and `ParcelMesh` (unsupported 3-way coupled string/modulo/threshold rule) exposed exact boundaries of the frozen engine.
+- **Public Exposure Gate:** Do not expose this API publicly until `DockerSandboxRunner` passes against a live Docker daemon with host-level network isolation and gateway TLS/auth.
 - **Bounded Equivalence:** Behavioral equivalence is strictly reported within tested traces and permitted policy boundaries, never claimed universally.

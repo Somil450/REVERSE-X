@@ -298,4 +298,24 @@ cd apps/dashboard; npm install; npm run dev
 - **Stage 4 (`END_TO_END_VERIFICATION.md`):** Verified full multi-endpoint standalone reconstruction after original shutdown across `Apex Freight Portal` (`>= 65.0`), `ShopVault` (`>= 85.0 & qty <= 7` + SQLite), `CorpLedger` (`> 112.0` + SQLite FK claims), and `DispatchFlow` (`['QUEUED', 'VERIFIED'] -> 'DISPATCHED'` + async queue), including `tests/test_generated_api.py` execution inside every exported project.
 - **Stage 5 (`SECURITY_AUDIT.md`):** Added timeout & forced container `docker rm -f` cleanup in `DockerSandboxRunner` + live probe script `scripts/verify_docker_sandbox.py` (`BLOCKED_NO_DOCKER_DAEMON` logged cleanly; `public_deployment_allowed: false` until Docker Engine checks pass).
 - **Stage 6 (`PERFORMANCE_REPORT.md`):** Recorded `wall=94.156s`, `cpu=79.25s`, `peak_traced_mb=4.93MB` via `scripts/run_stage6_metrics.py`, 20-app ReverseBench (`1.0000` acc @ `3.32` SCARE vs `0.7414` LLM-only, `0.9619` bounded AALpy), and `0` policy violations across `420` runs.
-- **Stage 7 (`RESEARCH_MANUSCRIPT.md`, `README.md`, `DEVELOPMENT_STATUS.md`):** Final verification suite passed post-edit: `ruff check .` (`0` errors), `ruff format --check .` (`147` files), `mypy` (`90` files, `0` errors), `alembic upgrade head`, **`pytest -v` (`57 passed in 277.85s`)**, and `apps/dashboard` `npm run build` (`2026` modules, `10.54s`).
+- **Stage 7 (`RESEARCH_MANUSCRIPT.md`, `README.md`, `DEVELOPMENT_STATUS.md`):** Verification suite passed post-edit: `ruff check .` (`0` errors), `ruff format --check .` (`147` files), `mypy` (`90` files, `0` errors), `alembic upgrade head`, **`pytest -v` (`57 passed in 277.85s`)**, and `apps/dashboard` `npm run build` (`2026` modules, `10.54s`).
+
+---
+
+## Final Live Validation Gate — Frozen `v1.0` Validation & Honest Blockers
+
+- **Status:** **NOT PRODUCTION-READY (`PARTIAL VALIDATION` — Live Docker & Real LLM Blocked on Host)**
+- **Date:** 2026-12-06
+- **Report:** [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)
+
+### 1. Frozen-Scope Validation Artifacts Added
+- [tests/integration/test_final_five_unseen_apps.py](tests/integration/test_final_five_unseen_apps.py) & [benchmarks/results/live_five_apps_validation.json](benchmarks/results/live_five_apps_validation.json)
+- [scripts/run_live_validation_stats.py](scripts/run_live_validation_stats.py) & [benchmarks/results/live_validation_scare_stats.json](benchmarks/results/live_validation_scare_stats.json)
+- [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md) (no edits made to `core/`, `adapters/`, or `apps/`)
+
+### 2. Verified Live Validation Outcomes (Gates 1–17)
+- **Gates 1–4 (Actual Ollama / External LLM):** **BLOCKED (Host)** — `nvidia-smi` absent (`Intel(R) Iris(R) Xe Graphics`, `15.65 GB` RAM), `ollama` absent, `winget` stalled at `0 B`, CDN throughput `~74 KB/s` for `2.02 GB` `OllamaSetup.exe`, all external API keys unset. Zero simulated/mock substitution claimed as real inference.
+- **Gates 5–6 & 17 (Live Docker Desktop Security Checks):** **BLOCKED (Host)** — Docker CLI/Desktop absent, `IsAdministrator = False`, `BLOCKED_NO_DOCKER_DAEMON`. Release marked **NOT PRODUCTION-READY** (`public_deployment_allowed: false`).
+- **Gates 7–12 (5 Independent Unseen Apps, `llm_provider="mock"`):** `MediSlot` (`4/4`) & `FinSplit` (`4/4`) passed; `TicketBox` (`6/8`, failed `floor_2dp` rounding on `tiered_discount` and `min_qty=2` lower bound), `CloudQuota` (`4/5`, missed `'REVIEW'` transition source), `ParcelMesh` (`coupled_rule_reconstructed: false`, 3-way coupled rule unsupported).
+- **Gates 13–14 (16 Rules × 3 Seeds = 48 Paired Runs/Method):** `scare_v2_enhanced` reduced numerical `boundary_mae` (`0.012` vs `0.833` `pure_ig`) while `pure_ig` beat `scare_v2_enhanced` on aggregate accuracy (`0.9688` vs `0.8750`) and cost (`4.29` vs `4.57`) across `integer_cap`, `piecewise_tiered`, and tight `exclusive_threshold` rules (`v2_wins_accuracy=6`, `ties=24`, `ig_wins_accuracy=18`).
+- **Gate 15 (Complete Final Regression Suite):** `ruff check .` (`0` errors), `ruff format --check .` (`152` files), `mypy core adapters apps benchmarks` (`90` files, `0` errors), `alembic upgrade head`, **`pytest -v` (`58 passed in 947.49s`)**, `apps/dashboard` `npm run build` (`2026` modules, `19.81s`).

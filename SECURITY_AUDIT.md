@@ -18,7 +18,7 @@ This audit documents all enforced security controls, adversarial checks ([`tests
 
 ## 2. Real Docker Execution Check (`Stage 5`) — Explicit Host Blocker
 
-Running [`scripts/verify_docker_sandbox.py`](file:///c:/Users/anand/REVERSE-X/scripts/verify_docker_sandbox.py) on this Windows / WSL2 host recorded [`benchmarks/results/docker_isolation_verification.json`](file:///c:/Users/anand/REVERSE-X/benchmarks/results/docker_isolation_verification.json):
-- **`status`: `BLOCKED_NO_DOCKER_DAEMON`** (`docker` binary and daemon are not installed on this host).
+Running [`scripts/verify_docker_sandbox.py`](file:///c:/Users/anand/REVERSE-X/scripts/verify_docker_sandbox.py) on this Windows / WSL2 host (`IsAdministrator = False`, no Docker Desktop binary or WSL2 `docker` present) recorded [`benchmarks/results/docker_isolation_verification.json`](file:///c:/Users/anand/REVERSE-X/benchmarks/results/docker_isolation_verification.json):
+- **`status`: `BLOCKED_NO_DOCKER_DAEMON`** (`docker` binary and daemon are not installed on this host, and Docker Desktop installation requires Administrator privileges).
 - **What Remains Unverified at Kernel Runtime Level:** Live container namespace isolation (`network=none`), live cgroup CPU/memory throttling, read-only mount write traps, UID `65534`, `CapEff == 0000000000000000`, and container PID reaping against an active Docker Engine.
 - **Deployment Release Gate:** `public_deployment_allowed: false`. **Do not deploy or expose this autonomous platform on a public network until [`scripts/verify_docker_sandbox.py`](file:///c:/Users/anand/REVERSE-X/scripts/verify_docker_sandbox.py) executes against a live Docker daemon and returns `PASSED`.**

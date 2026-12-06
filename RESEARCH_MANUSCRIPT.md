@@ -23,14 +23,16 @@ Purely discrete hypothesis elimination can stop early with $H(M) = 0$ once survi
 ### 3.1 Adaptive IG-Gated Semantic Weighting & Lookahead Planning
 [`ExperimentSelector`](file:///c:/Users/anand/REVERSE-X/core/experiments/selector.py) scales semantic relevance strictly by normalized hypothesis entropy and non-zero information gain ($\lambda_{\text{eff}} = 0$ when $\text{IG}(e) \le \epsilon_{\min}$), adds state-transition reset penalties (`state_reset_cost`), evaluates 2-step Bellman expected entropy reduction (`lookahead_depth = 2`), and invokes [`induce_hypotheses_from_observations`](file:///c:/Users/anand/REVERSE-X/core/hypotheses/inducer.py) dynamically when prior hypotheses are falsified.
 
+When expanded to **16 unseen rules × 3 seeds (`48` paired runs/method)** ([live_validation_scare_stats.json](file:///c:/Users/anand/REVERSE-X/benchmarks/results/live_validation_scare_stats.json)), SCARE v2 maintains tight boundary precision (`0.012` vs. `0.833` MAE) while `pure_ig` retains higher overall accuracy (`0.9688` vs. `0.8750`) and lower cost (`4.29` vs. `4.57`) across discrete integer caps, piecewise tiers, and tight exclusive cutoffs.
+
 ### 3.2 Comparative Unseen-Target Study ($B = 8$, Heterogeneous Costs & State Preconditions)
-| Method | Mean Acc | Boundary MAE | Mean Interactions | Mean Effective Cost |
-| :--- | :---: | :---: | :---: | :---: |
-| `llm_only` | `0.7639` | `46.25` | `0.00` | `0.00` |
-| `uncertainty_al` | `0.9167` | `11.00` | `4.67` | `8.17` |
-| `pure_ig` | `0.9167` | `5.50` | `3.00` | `5.25` |
-| `scare_v1_fixed` | `0.8750` | `5.50` | `3.67` | `5.38` |
-| **`scare_v2_enhanced`** | **`0.9583`** | **`0.022`** | `6.00` | **`4.87`** |
+| Method | 6-Rule Acc / MAE / Cost | 16-Rule (48 Runs) Acc / MAE / Cost |
+| :--- | :---: | :---: |
+| `llm_only` | `0.7639` / `46.25` / `0.00` | `0.6646` / `47.444` / `0.00` |
+| `uncertainty_al` | `0.9167` / `11.00` / `8.17` | `0.9688` / `0.833` / `6.61` |
+| `pure_ig` | `0.9167` / `5.50` / `5.25` | **`0.9688`** / `0.833` / **`4.29`** |
+| `scare_v1_fixed` | `0.8750` / `5.50` / `5.38` | `0.9375` / `0.833` / `4.49` |
+| `scare_v2_enhanced` | **`0.9583`** / **`0.022`** / **`4.87`** | `0.8750` / **`0.012`** / `4.57` |
 
 ## 4. Corrected 20-Application ReverseBench & Complex E2E Reconstruction
 
@@ -40,5 +42,5 @@ Purely discrete hypothesis elimination can stop early with $H(M) = 0$ once survi
 ## 5. Honest Scope, Security Gate & Limitations
 
 1. **No Universal Equivalence Claim:** Equivalence is established strictly on tested interactions, boundaries within probe tolerance, and permitted `ScopePolicy` routes.
-2. **Host Infrastructure Blockers ([SECURITY_AUDIT.md](file:///c:/Users/anand/REVERSE-X/SECURITY_AUDIT.md), [REAL_LLM_VERIFICATION.md](file:///c:/Users/anand/REVERSE-X/REAL_LLM_VERIFICATION.md)):** Because neither Docker nor Ollama/cloud LLM API keys are installed on this host, live container runtime enforcement (`DockerSandboxRunner`) and live cloud/Ollama inference remain blocked on host setup and must pass [`scripts/verify_docker_sandbox.py`](file:///c:/Users/anand/REVERSE-X/scripts/verify_docker_sandbox.py) before any public deployment.
-3. **Full Repository Verification:** Verified post-final edit via `ruff check` (`0` errors), `ruff format --check` (`147` files), `mypy` (`90` files, `0` errors), `alembic upgrade head`, `pytest -v` (**`57 passed`**), and `apps/dashboard npm run build` (`2026` modules).
+2. **Host Infrastructure Blockers & Release Status ([LIVE_VALIDATION_REPORT.md](file:///c:/Users/anand/REVERSE-X/LIVE_VALIDATION_REPORT.md), [SECURITY_AUDIT.md](file:///c:/Users/anand/REVERSE-X/SECURITY_AUDIT.md), [REAL_LLM_VERIFICATION.md](file:///c:/Users/anand/REVERSE-X/REAL_LLM_VERIFICATION.md)):** Release status is **NOT PRODUCTION-READY (`PARTIAL VALIDATION`)** on this host because Docker Desktop/daemon, NVIDIA GPU/Ollama, and external LLM API keys are absent (`BLOCKED`). Live container runtime enforcement (`DockerSandboxRunner`) and real model inference must be verified before any public deployment.
+3. **Full Repository Verification:** Verified post-edit via `ruff check .` (`0` errors), `ruff format --check .` (`152` files), `mypy` (`90` files, `0` errors), `alembic upgrade head`, `pytest -v` (**`58 passed in 947.49s`**), and `apps/dashboard npm run build` (`2026` modules in `19.81s`). In the 5-app live validation suite ([live_five_apps_validation.json](file:///c:/Users/anand/REVERSE-X/benchmarks/results/live_five_apps_validation.json), `llm_provider="mock"`), `MediSlot` (`4/4`) and `FinSplit` (`4/4`) passed cleanly, `TicketBox` (`6/8`) and `CloudQuota` (`4/5`) had partial failures, and `ParcelMesh`'s 3-way coupled rule fell outside 1D induction.

@@ -33,6 +33,21 @@ Evaluated under strictly equal budgets ($B=8$) and identical 2 passive seed trac
 - `scare_v2_enhanced` cuts mean threshold localization error by **99.6%** (`5.50` $\to$ `0.022`) and improves accuracy (`0.9583` vs `0.9167` pure IG) at **lower total cost (`4.87` vs `5.25` / `8.17`)** because state/cost-aware lookahead avoids expensive state transitions.
 - Trade-off: boundary refinement uses higher interaction counts (`6.00` vs `3.00`) within the shared `B=8` cap to collapse continuous `(lo, hi]` intervals rather than stopping early on coarse grids.
 
+## 3b. Expanded 16-Rule × 3-Seed Generalization Study ([scripts/run_live_validation_stats.py](file:///c:/Users/anand/REVERSE-X/scripts/run_live_validation_stats.py))
+
+When expanded from 6 unseen rules to **16 unseen rules × 3 seeds = 48 paired runs/method** ([`benchmarks/results/live_validation_scare_stats.json`](file:///c:/Users/anand/REVERSE-X/benchmarks/results/live_validation_scare_stats.json)) spanning `inclusive_threshold`, `exclusive_threshold`, `integer_cap`, and `piecewise_tiered`:
+
+| Method | Runs | Mean Accuracy ± 95% CI | Boundary MAE | Mean Active Int | Mean Total Cost ± 95% CI |
+| :--- | ---: | :---: | :---: | :---: | :---: |
+| `llm_only` | 48 | `0.6646 ± 0.0768` | `47.444` | `0.00` | `0.00 ± 0.00` |
+| `uncertainty_al` | 48 | `0.9688 ± 0.0251` | `0.833` | `3.75` | `6.61 ± 1.14` |
+| **`pure_ig`** | **48** | **`0.9688 ± 0.0251`** | `0.833` | **`2.88`** | **`4.29 ± 0.86`** |
+| `scare_v1_fixed` | 48 | `0.9375 ± 0.0321` | `0.833` | `3.92` | `4.49 ± 0.77` |
+| `scare_v2_enhanced` | 48 | `0.8750 ± 0.0544` | **`0.012`** | `6.00` | `4.57 ± 0.76` |
+
+- **Paired `scare_v2_enhanced` vs `pure_ig` (48 pairs):** `v2_wins_accuracy = 6`, `ties_accuracy = 24`, `ig_wins_accuracy = 18`, `mean_acc_delta_v2_minus_ig = -0.0938`, `v2_lower_cost_count = 13`, `mean_cost_delta_v2_minus_ig = +0.283`.
+- **Empirical Finding:** The narrow 6-rule accuracy win (`0.9583` vs `0.9167`) did **not** generalize uniformly across all 16 unseen targets on the frozen v1.0 engine: `scare_v2_enhanced` retains a major advantage on continuous boundary precision (`0.012` vs `0.833` MAE, winning `inc_37_pct9` and `inc_88_5_pct16`), whereas `pure_ig` outperforms in overall held-out accuracy (`0.9688` vs `0.8750`) and cost (`4.29` vs `4.57`) on `integer_cap`, `piecewise_tiered`, and tight `exclusive_threshold` rules.
+
 ## 4. Open-Ended Induction Without Predefined Pools ([scripts/run_scare_ablation.py](file:///c:/Users/anand/REVERSE-X/scripts/run_scare_ablation.py))
 
 Across 6 unseen target functions with zero predefined pools ([`benchmarks/results/scare_ablation.json`](file:///c:/Users/anand/REVERSE-X/benchmarks/results/scare_ablation.json)):
