@@ -42,6 +42,18 @@ def _safe_identifier(name: str) -> str:
     return cleaned
 
 
+def _entity_name_from_path_hint(path_template: str) -> str:
+    parts = [
+        p
+        for p in path_template.split("/")
+        if p and not p.startswith("{") and p not in {"api", "v1", "v2"}
+    ]
+    if not parts:
+        return "Resource"
+    word = parts[-1].rstrip("s") or parts[-1]
+    return word.capitalize()
+
+
 def _table_name(entity_name: str) -> str:
     base = _safe_identifier(entity_name).lower()
     return base if base.endswith("s") else f"{base}s"
@@ -186,7 +198,17 @@ def get_db() -> Iterator[Session]:
 
                 nullable = not f.required or bool(fk_clause)
                 py_annot = f"{py_type} | None" if nullable else py_type
-                default_part = ", default=None" if nullable else ""
+                if nullable:
+                    default_part = ", default=None"
+                else:
+                    default_literal = {
+                        "integer": "0",
+                        "number": "0.0",
+                        "boolean": "False",
+                        "array": "list",
+                        "object": "dict",
+                    }.get(f.field_type, "''")
+                    default_part = f", default={default_literal}"
                 model_lines.append(
                     f"    {col_name}: Mapped[{py_annot}] = mapped_column("
                     f"{sa_type}{fk_clause}, nullable={nullable}{default_part})"

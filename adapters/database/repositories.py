@@ -8,6 +8,7 @@ from sqlalchemy.orm import selectinload
 
 from adapters.database.models import (
     AnalysisJobORM,
+    CheckpointORM,
     JobEventORM,
     ProjectORM,
     ScopePolicyORM,
@@ -312,3 +313,50 @@ class SQLAlchemyJobRepository:
             )
             rows = (await session.execute(stmt)).scalars().all()
             return [_event_from_orm(r) for r in rows]
+
+
+class SQLAlchemyCheckpointRepository:
+    """Persistent checkpoint storage backing LangGraph node transitions."""
+
+    def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
+        self._session_factory = session_factory
+
+    async def save_checkpoint(
+        self,
+        *,
+        job_id: str,
+        node_name: str,
+        step_index: int,
+        state_snapshot: dict[str, object],
+    ) -> str:
+        async with self._session_factory() as session:
+            cp_id = new_id("cp")
+            row = CheckpointORM(
+                id=cp_id,
+                job_id=job_id,
+                node_name=node_name,
+                step_index=step_index,
+                state_snapshot=dict(state_snapshot),
+            )
+            session.add(row)
+            await session.commit()
+            return cp_id
+
+    async def list_checkpoints(self, job_id: str) -> list[dict[str, object]]:
+        async with self._session_factory() as session:
+            stmt = (
+                select(CheckpointORM)
+                .where(CheckpointORM.job_id == job_id)
+                .order_by(CheckpointORM.step_index.asc())
+            )
+            rows = (await session.execute(stmt)).scalars().all()
+            return [
+                {
+                    "id": r.id,
+                    "node_name": r.node_name,
+                    "step_index": r.step_index,
+                    "state_snapshot": r.state_snapshot,
+                    "created_at": r.created_at.isoformat(),
+                }
+                for r in rows
+            ]

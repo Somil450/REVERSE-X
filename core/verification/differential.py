@@ -11,6 +11,8 @@ from core.domain.verification import (
     DifferentialTrace,
     VerificationReport,
 )
+from core.security.policy import SecurityPolicyEngine
+from core.verification.sandbox import safe_http_request
 
 
 def _strip_dynamic(obj: Any) -> Any:
@@ -50,6 +52,7 @@ class DifferentialVerifier:
         reconstructed_url: str,
         traces: list[DifferentialTrace],
         behavioral_ir: BehavioralIR | None = None,
+        policy_engine: SecurityPolicyEngine | None = None,
     ) -> VerificationReport:
         """Execute all traces against both targets and record structured counterexamples."""
         total_steps = 0
@@ -63,8 +66,12 @@ class DifferentialVerifier:
                     rule_by_ep[r.target_endpoint] = r.rule_id
 
         async with (
-            httpx.AsyncClient(base_url=original_url, timeout=self._timeout) as orig_client,
-            httpx.AsyncClient(base_url=reconstructed_url, timeout=self._timeout) as recon_client,
+            httpx.AsyncClient(
+                base_url=original_url, timeout=self._timeout, follow_redirects=False
+            ) as orig_client,
+            httpx.AsyncClient(
+                base_url=reconstructed_url, timeout=self._timeout, follow_redirects=False
+            ) as recon_client,
         ):
             for trace in traces:
                 for idx, step in enumerate(trace.steps):
@@ -72,9 +79,19 @@ class DifferentialVerifier:
                     method = step.method.upper()
                     body_arg = step.payload if method != "GET" else None
 
-                    orig_resp = await orig_client.request(
-                        method, step.path, headers=step.headers, json=body_arg
-                    )
+                    if policy_engine is not None:
+                        orig_resp = await safe_http_request(
+                            policy=policy_engine,
+                            method=method,
+                            url=f"{original_url.rstrip('/')}{step.path}",
+                            json_body=body_arg,
+                            headers=step.headers,
+                            timeout_sec=self._timeout,
+                        )
+                    else:
+                        orig_resp = await orig_client.request(
+                            method, step.path, headers=step.headers, json=body_arg
+                        )
                     recon_resp = await recon_client.request(
                         method, step.path, headers=step.headers, json=body_arg
                     )

@@ -10,8 +10,10 @@ from adapters.database.repositories import SQLAlchemyJobRepository, SQLAlchemyPr
 from apps.api.dependencies import get_job_repo, get_project_repo
 from core.exceptions import NotFoundError, PolicyViolationError
 from core.orchestration.service import AnalysisExecutionService
+from core.security.guardrails import SlidingWindowRateLimiter
 
 router = APIRouter(tags=["workspaces"])
+_RUN_RATE_LIMITER = SlidingWindowRateLimiter(max_requests=20, window_seconds=60.0)
 
 
 def get_exec_service(request: Request) -> AnalysisExecutionService:
@@ -24,6 +26,8 @@ async def run_job(
     svc: AnalysisExecutionService = Depends(get_exec_service),
 ) -> dict[str, str]:
     """Start autonomous execution of a registered analysis job in the background."""
+    if not _RUN_RATE_LIMITER.allow(f"run:{job_id}"):
+        raise HTTPException(status_code=429, detail="Job execution rate limit exceeded")
     svc.start_job_background(job_id)
     return {"job_id": job_id, "status": "scheduled"}
 
@@ -68,7 +72,7 @@ async def read_generated_file(
 
     root = Path(str(recon["project_dir"])).resolve()
     target = (root / path).resolve()
-    if not str(target).startswith(str(root)) or not target.is_file():
+    if not target.is_relative_to(root) or not target.is_file():
         raise PolicyViolationError("Requested file path is outside reconstructed project root")
     return {"path": path, "content": target.read_text(encoding="utf-8", errors="replace")}
 

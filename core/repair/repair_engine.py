@@ -15,6 +15,7 @@ from core.domain.verification import (
     RepairSummary,
 )
 from core.hypotheses.executable import predict_rule_output
+from core.hypotheses.inducer import induce_hypotheses_from_observations
 from core.synthesis.backend_generator import FastAPIBackendGenerator
 from core.verification.differential import DifferentialVerifier
 from core.verification.sandbox import IsolatedSandboxRunner
@@ -23,68 +24,33 @@ from core.verification.sandbox import IsolatedSandboxRunner
 def _synthesize_rule_from_counterexamples(
     cxs: list[CounterexampleRecord],
 ) -> tuple[ExecutableRuleSpec, str] | None:
-    """Search candidate business-rule templates that match ALL observed counterexamples."""
+    """Induce an executable business rule directly from observed counterexample I/O pairs."""
     if not cxs:
         return None
 
-    # Candidate pool for pricing / threshold / inventory repairs
-    candidates: list[tuple[str, ExecutableRuleSpec]] = [
-        (
-            "Flat 5% discount",
-            ExecutableRuleSpec(rule_kind="percentage_discount", params={"rate": 0.05}),
-        ),
-        (
-            "Flat 10% discount",
-            ExecutableRuleSpec(rule_kind="percentage_discount", params={"rate": 0.10}),
-        ),
-        (
-            "Flat 15% discount",
-            ExecutableRuleSpec(rule_kind="percentage_discount", params={"rate": 0.15}),
-        ),
-        (
-            "Flat 20% discount",
-            ExecutableRuleSpec(rule_kind="percentage_discount", params={"rate": 0.20}),
-        ),
-        (
-            "Threshold >= 50 -> 10% off",
-            ExecutableRuleSpec(
-                rule_kind="threshold_discount", params={"min_spend": 50.0, "rate": 0.10}
-            ),
-        ),
-        (
-            "Threshold >= 100 -> $15 off",
-            ExecutableRuleSpec(
-                rule_kind="threshold_discount",
-                params={"min_spend": 100.0, "discount_amount": 15.0},
-            ),
-        ),
-        (
-            "Tiered discount (50->5%, 100->15%)",
-            ExecutableRuleSpec(
-                rule_kind="tiered_discount",
-                params={
-                    "tiers": [
-                        {"min_spend": 50.0, "rate": 0.05},
-                        {"min_spend": 100.0, "rate": 0.15},
-                    ]
-                },
-            ),
-        ),
+    observations = [
+        {
+            "inputs": cx.input_payload,
+            "output": cx.original_body,
+            "status_code": cx.original_status,
+        }
+        for cx in cxs
     ]
-    for cap in (2, 3, 5, 10, 20):
-        candidates.append(
-            (
-                f"Inventory cap <= {cap}",
-                ExecutableRuleSpec(rule_kind="inventory_cap", params={"max_stock": cap}),
-            )
-        )
-
-    for name, spec in candidates:
+    ep_target = f"{cxs[0].method} {cxs[0].path}"
+    induced = induce_hypotheses_from_observations(
+        rule_target=ep_target,
+        observations=observations,
+    )
+    for hyp in induced:
         all_match = True
         total_overlaps = 0
         for cx in cxs:
-            pred = predict_rule_output(spec, cx.input_payload)
+            pred = predict_rule_output(hyp.rule_spec, cx.input_payload)
             orig = cx.original_body
+            pred_status = int(pred.get("status_code", 200))
+            if pred_status != cx.original_status:
+                all_match = False
+                break
             if isinstance(orig, dict):
                 overlaps = 0
                 for k, v in pred.items():
@@ -93,15 +59,13 @@ def _synthesize_rule_from_counterexamples(
                         if orig[k] != v:
                             all_match = False
                             break
-                if pred.get("status_code") and pred["status_code"] != cx.original_status:
-                    all_match = False
                 total_overlaps += overlaps
-            else:
+            elif cx.original_status < 400:
                 all_match = False
             if not all_match:
                 break
-        if all_match and total_overlaps > 0:
-            return spec, name
+        if all_match and (total_overlaps > 0 or any(cx.original_status >= 400 for cx in cxs)):
+            return hyp.rule_spec, hyp.name
     return None
 
 

@@ -78,6 +78,12 @@ def safe_eval_expr(expr: str, env: dict[str, Any]) -> Any:
             return _eval(node.body) if _eval(node.test) else _eval(node.orelse)
         if isinstance(node, (ast.List, ast.Tuple)):
             return [_eval(elt) for elt in node.elts]
+        if isinstance(node, ast.Dict):
+            return {
+                _eval(k): _eval(v)
+                for k, v in zip(node.keys, node.values, strict=True)
+                if k is not None
+            }
         if (
             isinstance(node, ast.Call)
             and isinstance(node.func, ast.Name)
@@ -148,6 +154,10 @@ def predict_rule_output(spec: ExecutableRuleSpec, inputs: dict[str, Any]) -> dic
         fee = float(p.get("fee", 0.0))
         return {"fee": fee, "total": round(base + fee, 2)}
 
+    if spec.rule_kind == "constraint_guard" and spec.expression:
+        allowed = bool(safe_eval_expr(spec.expression, dict(inputs) | dict(p)))
+        return {"accepted": allowed, "status_code": 200 if allowed else 409}
+
     if spec.rule_kind == "expression" and spec.expression:
         result = safe_eval_expr(spec.expression, dict(inputs) | dict(p))
         return result if isinstance(result, dict) else {"result": result}
@@ -158,3 +168,22 @@ def predict_rule_output(spec: ExecutableRuleSpec, inputs: dict[str, Any]) -> dic
 def canonical_outcome_key(output: Any) -> str:
     """Convert a structured output into a canonical hashable comparison key."""
     return json.dumps(output, sort_keys=True, default=str)
+
+
+def output_matches_prediction(
+    pred: dict[str, Any], observed_output: Any, status_code: int = 200
+) -> bool:
+    """Compare predicted behavioral output against real server response (tolerating metadata)."""
+    pred_status = int(pred.get("status_code", 200))
+    obs_status = int(
+        observed_output.get("status_code", status_code)
+        if isinstance(observed_output, dict)
+        else status_code
+    )
+    if (pred_status >= 400) != (obs_status >= 400):
+        return False
+    if obs_status >= 400:
+        return True
+    if not isinstance(observed_output, dict):
+        return canonical_outcome_key(pred) == canonical_outcome_key(observed_output)
+    return all(observed_output.get(k) == v for k, v in pred.items() if k != "status_code")

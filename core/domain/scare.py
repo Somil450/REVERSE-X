@@ -38,6 +38,7 @@ class ExecutableRuleSpec(BaseModel):
         "flat_fee",
         "inventory_cap",
         "state_guard",
+        "constraint_guard",
         "expression",
     ]
     params: dict[str, Any] = Field(default_factory=dict)
@@ -110,6 +111,7 @@ class SCAREConfig(BaseModel):
 
     max_experiments: int = Field(default=25, ge=1, le=500)
     lambda_semantic: float = Field(default=0.25, ge=0.0)
+    adaptive_semantic: bool = True
     alpha_cost: float = Field(default=0.1, ge=0.0)
     beta_time: float = Field(default=0.1, ge=0.0)
     stochastic_noise_epsilon: float = Field(default=0.05, ge=0.0, le=0.4)

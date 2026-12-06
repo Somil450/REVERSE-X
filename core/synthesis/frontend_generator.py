@@ -169,6 +169,15 @@ body {{
                     f"apiRequest('{ep.method}', '{ep.path_template.replace('{id}', '1')}', payload);"
                 )
 
+        # Map correlated selectors/labels to endpoint indices
+        corr_by_sel: dict[str, int] = {}
+        ep_index_by_sig = {f"{ep['method']} {ep['path']}": ep["id"] for ep in endpoint_specs}
+        for corr in network_report.correlations:
+            if corr.endpoint_signatures:
+                sig = corr.endpoint_signatures[0]
+                if sig in ep_index_by_sig:
+                    corr_by_sel[corr.element_identifier] = int(ep_index_by_sig[sig])
+
         # Build interactive App.tsx from discovered pages/controls & correlated endpoints
         routes_meta = [
             {
@@ -179,6 +188,7 @@ body {{
                         "id": c.control_id,
                         "kind": c.kind.value,
                         "label": c.name or c.text or c.control_id,
+                        "targetEndpointId": corr_by_sel.get(c.selector),
                         "options": c.options,
                         "min": c.min_value,
                         "max": c.max_value,
@@ -207,6 +217,7 @@ interface RouteSpec {{
     id: string;
     kind: string;
     label: string;
+    targetEndpointId?: number | null;
     options: string[];
     min: number | null;
     max: number | null;
@@ -294,7 +305,10 @@ export default function App() {{
                   className="rx-btn"
                   disabled={{loading}}
                   onClick={{() => {{
-                    if (ENDPOINTS[0]) void invokeEndpoint(ENDPOINTS[0]);
+                    const ep =
+                      ENDPOINTS.find((item) => item.id === ctrl.targetEndpointId) ??
+                      ENDPOINTS[0];
+                    if (ep) void invokeEndpoint(ep);
                   }}}}
                 >
                   {{ctrl.label}}

@@ -7,7 +7,11 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from adapters.database.repositories import SQLAlchemyJobRepository, SQLAlchemyProjectRepository
+from adapters.database.repositories import (
+    SQLAlchemyCheckpointRepository,
+    SQLAlchemyJobRepository,
+    SQLAlchemyProjectRepository,
+)
 from adapters.database.session import DatabaseManager
 from apps.api.routers import health, jobs, projects, workspaces
 from core.config import Settings, get_settings
@@ -38,6 +42,7 @@ def create_app(
             settings=cfg,
             project_repo=SQLAlchemyProjectRepository(managed_db.session_factory),
             job_repo=SQLAlchemyJobRepository(managed_db.session_factory),
+            checkpoint_repo=SQLAlchemyCheckpointRepository(managed_db.session_factory),
         )
         logger.info("api_starting", app_name=cfg.app_name, env=cfg.app_env)
         yield

@@ -33,9 +33,10 @@ class Settings(BaseSettings):
     database_url: str = "sqlite+aiosqlite:///./reverse_x.db"
     database_sync_url: str = "sqlite:///./reverse_x.db"
 
-    llm_provider: Literal["mock", "ollama", "openai", "anthropic", "google"] = "mock"
+    llm_provider: Literal["mock", "ollama", "openai", "anthropic", "google"] = "ollama"
     llm_model: str = "qwen2.5-coder:14b"
     ollama_base_url: str = "http://localhost:11434"
+    openai_base_url: str = ""
     openai_api_key: str = ""
     anthropic_api_key: str = ""
     google_api_key: str = ""

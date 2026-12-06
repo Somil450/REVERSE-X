@@ -17,7 +17,11 @@ from core.domain.scare import (
 )
 from core.evidence.store import EvidenceStore
 from core.experiments.selector import ExperimentSelector, shannon_entropy
-from core.hypotheses.executable import canonical_outcome_key, predict_rule_output
+from core.hypotheses.executable import (
+    canonical_outcome_key,
+    output_matches_prediction,
+    predict_rule_output,
+)
 from core.learning.constraint_solver import Z3DistinguishingSolver
 from core.security.policy import SecurityPolicyEngine
 
@@ -124,9 +128,8 @@ class SCAREEngine:
 
             for h in surviving:
                 pred = predict_rule_output(h.rule_spec, chosen_exp.inputs)
-                pred_key = canonical_outcome_key(pred)
                 h.evidence_refs.append(ev_rec.evidence_id)
-                if pred_key == obs_key:
+                if output_matches_prediction(pred, observed_output, status_code):
                     h.confirmations += 1
                     h.weight *= 1.0 - eps if eps > 0 else 1.0
                     surviving_ids.append(h.hypothesis_id)

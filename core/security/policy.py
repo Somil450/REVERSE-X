@@ -2,8 +2,9 @@
 
 import ipaddress
 import re
+import socket
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import urljoin, urlparse
 
 from core.domain.models import ScopePolicy
 from core.exceptions import PolicyViolationError
@@ -55,32 +56,9 @@ class SecurityPolicyEngine:
                     details={"url": url, "pattern": pattern},
                 )
 
-        # SSRF / private IP guard
+        # SSRF / private IP guard (literal IP + DNS resolution defense)
         is_loopback = host in {"localhost", "127.0.0.1", "::1"}
-        try:
-            ip = ipaddress.ip_address(host)
-            if ip.is_link_local or ip.is_multicast or ip.is_reserved:
-                raise PolicyViolationError(
-                    f"Blocked non-routable/metadata IP address: {host}",
-                    details={"url": url, "host": host},
-                )
-            if ip.is_private and not (ip.is_loopback and self.policy.allow_local_benchmark):
-                raise PolicyViolationError(
-                    f"Blocked private network IP address: {host}",
-                    details={"url": url, "host": host},
-                )
-        except ValueError:
-            # Hostname, not literal IP
-            if is_loopback and not self.policy.allow_local_benchmark:
-                raise PolicyViolationError(
-                    f"Loopback target '{host}' requires allow_local_benchmark=True",
-                    details={"url": url, "host": host},
-                ) from None
-            if host in {"metadata.google.internal", "169.254.169.254"}:
-                raise PolicyViolationError(
-                    f"Blocked cloud metadata hostname: {host}",
-                    details={"url": url, "host": host},
-                ) from None
+        self._assert_ip_allowed(host, url=url, is_loopback_name=is_loopback)
 
         # Domain allowlist check
         if self.policy.allowed_domains:
@@ -91,7 +69,60 @@ class SecurityPolicyEngine:
                     details={"url": url, "allowed_domains": sorted(allowed)},
                 )
 
+        # Resolve DNS for non-literal hostnames to block DNS-rebinding / localtest.me -> 127.0.0.1
+        try:
+            ipaddress.ip_address(host)
+        except ValueError:
+            if not is_loopback:
+                try:
+                    addr_info = socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)
+                    for entry in addr_info:
+                        resolved_ip = entry[4][0]
+                        self._check_ip_obj(
+                            ipaddress.ip_address(resolved_ip),
+                            url=url,
+                            host=f"{host}->{resolved_ip}",
+                        )
+                except OSError:
+                    # Unresolvable synthetic/offline hostname allowed only if domain is allowlisted
+                    pass
+
         return url.strip()
+
+    def _assert_ip_allowed(self, host: str, *, url: str, is_loopback_name: bool) -> None:
+        try:
+            ip = ipaddress.ip_address(host)
+            self._check_ip_obj(ip, url=url, host=host)
+        except ValueError:
+            if is_loopback_name and not self.policy.allow_local_benchmark:
+                raise PolicyViolationError(
+                    f"Loopback target '{host}' requires allow_local_benchmark=True",
+                    details={"url": url, "host": host},
+                ) from None
+            if host in {"metadata.google.internal", "169.254.169.254"}:
+                raise PolicyViolationError(
+                    f"Blocked cloud metadata hostname: {host}",
+                    details={"url": url, "host": host},
+                ) from None
+
+    def _check_ip_obj(
+        self, ip: ipaddress.IPv4Address | ipaddress.IPv6Address, *, url: str, host: str
+    ) -> None:
+        if ip.is_link_local or ip.is_multicast or ip.is_reserved or ip.is_unspecified:
+            raise PolicyViolationError(
+                f"Blocked non-routable/metadata IP address: {host}",
+                details={"url": url, "host": host},
+            )
+        if ip.is_private and not (ip.is_loopback and self.policy.allow_local_benchmark):
+            raise PolicyViolationError(
+                f"Blocked private network IP address: {host}",
+                details={"url": url, "host": host},
+            )
+
+    def validate_redirect(self, *, base_url: str, location: str) -> str:
+        """Resolve and validate an HTTP redirect Location header against SSRF & scope rules."""
+        resolved = urljoin(base_url, location)
+        return self.validate_url(resolved)
 
     def validate_http_method(self, method: str) -> str:
         """Ensure HTTP method is explicitly allowed by policy."""

@@ -1,6 +1,8 @@
 """Typed 17-node LangGraph workflow engine with checkpoint persistence and conditional routing."""
 
+import tempfile
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any, Literal, TypedDict
 
 from langgraph.checkpoint.memory import MemorySaver
@@ -22,17 +24,27 @@ from core.domain.scare import (
     HypothesisStatus,
     SCAREConfig,
 )
+from core.domain.verification import CounterexampleRecord, DifferentialTrace, TraceStep
 from core.evidence.store import EvidenceStore
 from core.exceptions import PolicyViolationError
 from core.experiments.selector import ExperimentSelector, shannon_entropy
-from core.hypotheses.executable import canonical_outcome_key, predict_rule_output
+from core.hypotheses.executable import (
+    canonical_outcome_key,
+    output_matches_prediction,
+    predict_rule_output,
+)
 from core.hypotheses.generator import HypothesisGenerator
 from core.interfaces.browser import BrowserDriver
 from core.interfaces.llm import LLMProvider
 from core.learning.constraint_solver import Z3DistinguishingSolver
 from core.logging import get_logger
 from core.network.correlator import NetworkIntelligenceEngine
+from core.reconstruction.exporter import ArtifactExporter
+from core.repair.repair_engine import _synthesize_rule_from_counterexamples
+from core.security.code_scanner import scan_directory
 from core.security.policy import SecurityPolicyEngine
+from core.verification.differential import DifferentialVerifier
+from core.verification.sandbox import IsolatedSandboxRunner, safe_http_request
 
 logger = get_logger(__name__)
 
@@ -111,6 +123,9 @@ class ReverseXWorkflowRunner:
         verify_hook: VerifyHook | None = None,
         repair_hook: RepairHook | None = None,
         export_hook: ExportHook | None = None,
+        generated_root: Path | None = None,
+        artifacts_root: Path | None = None,
+        verify_traces: list[DifferentialTrace] | None = None,
     ) -> None:
         self._browser_factory = browser_factory
         self._llm = llm_provider
@@ -121,6 +136,9 @@ class ReverseXWorkflowRunner:
         self._verify_hook = verify_hook
         self._repair_hook = repair_hook
         self._export_hook = export_hook
+        self._generated_root = generated_root
+        self._artifacts_root = artifacts_root
+        self._verify_traces = verify_traces
         self._checkpointer = MemorySaver()
         self._runtime_cache: dict[str, dict[str, Any]] = {}
 
@@ -215,7 +233,7 @@ class ReverseXWorkflowRunner:
     async def run(self, initial_state: ReverseXGraphState, *, thread_id: str) -> ReverseXGraphState:
         """Execute the compiled workflow graph with durable checkpointing."""
         graph = self.build_graph()
-        config = {"configurable": {"thread_id": thread_id}}
+        config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 120}
         try:
             final_state = await graph.ainvoke(initial_state, config=config)
             return final_state  # type: ignore[no-any-return]
@@ -436,15 +454,36 @@ class ReverseXWorkflowRunner:
                 }
             return {**cp, "pending_action": None}
 
-        # SCARE probe execution
+        # SCARE probe execution (live policy-checked HTTP probe when endpoint is targeted)
         sel_exp = state.get("selected_experiment")
         if sel_exp is None:
             return cp
         exp = CandidateExperiment.model_validate(sel_exp)
-        browser: BrowserDriver | None = ctx["browser"]
+        policy: SecurityPolicyEngine = ctx["policy"]
         probe_out: dict[str, Any] = {"inputs": exp.inputs, "status": "observed"}
-        if browser is not None:
-            snap = await browser.snapshot()
+        target_spec = exp.target_endpoint_or_control
+        ep_path = target_spec.split(" ", 1)[-1] if " " in target_spec else target_spec
+        if ep_path.startswith("/"):
+            probe_url = f"{state['target_url'].rstrip('/')}{ep_path}"
+            try:
+                resp = await safe_http_request(
+                    policy=policy,
+                    method=exp.method,
+                    url=probe_url,
+                    json_body=exp.inputs,
+                )
+                try:
+                    parsed = resp.json()
+                    probe_out = parsed if isinstance(parsed, dict) else {"data": parsed}
+                except ValueError:
+                    probe_out = {"text": resp.text[:200]}
+                if resp.status_code >= 400:
+                    probe_out = {"accepted": False, "status_code": resp.status_code}
+            except Exception as exc:
+                logger.warning("scare_http_probe_failed", url=probe_url, error=str(exc))
+                probe_out = {"error": str(exc), "status_code": 500}
+        elif ctx["browser"] is not None:
+            snap = await ctx["browser"].snapshot()
             probe_out["state_hash"] = snap.state_hash
             probe_out["text"] = snap.text_excerpt[:160]
         return {
@@ -480,9 +519,13 @@ class ReverseXWorkflowRunner:
             actions=actions,
             network_report=net_report,
         )
+        primary_ep = next(
+            (ep for ep in net_report.endpoints if ep.method in {"POST", "PUT", "PATCH"}),
+            net_report.endpoints[0] if net_report.endpoints else None,
+        )
         rule_target = (
-            f"{net_report.endpoints[0].method} {net_report.endpoints[0].path_template}"
-            if net_report.endpoints
+            f"{primary_ep.method} {primary_ep.path_template}"
+            if primary_ep is not None
             else state["target_url"]
         )
         return {
@@ -497,12 +540,58 @@ class ReverseXWorkflowRunner:
         cp = await self._checkpoint(state, "hypothesis_generation")
         gen = HypothesisGenerator(self._llm)
         domain_hint = str(state.get("semantic_summary", {}).get("domain_hint", ""))
+        rule_target = state.get("rule_target", state["target_url"])
+        net_report = NetworkIntelligenceReport.model_validate(state.get("network_report") or {})
+        observations: list[dict[str, Any]] = []
+        for ev in net_report.events:
+            sig = f"{ev.method} {ev.normalized_path}"
+            if sig == rule_target and isinstance(ev.request_body, dict):
+                observations.append(
+                    {
+                        "inputs": ev.request_body,
+                        "output": ev.response_body,
+                        "status_code": ev.status_code,
+                    }
+                )
+        for item in state.get("experiment_history", []):
+            exp_data = item.get("experiment", {})
+            out_data = item.get("observed_output", {})
+            if exp_data.get("target_endpoint_or_control") == rule_target and isinstance(
+                exp_data.get("inputs"), dict
+            ):
+                observations.append(
+                    {
+                        "inputs": exp_data["inputs"],
+                        "output": out_data,
+                        "status_code": int(
+                            out_data.get("status_code", item.get("status_code", 200))
+                            if isinstance(out_data, dict)
+                            else item.get("status_code", 200)
+                        ),
+                    }
+                )
         hyps = await gen.generate_for_domain(
-            rule_target=state.get("rule_target", state["target_url"]),
+            rule_target=rule_target,
             domain_hint=domain_hint,
-            observations=[],
+            observations=observations,
         )
-        return {**cp, "hypotheses": [h.model_dump(mode="json") for h in hyps]}
+        # Generate candidate experiments spanning boundary numeric values when an API is present
+        candidates = list(state.get("candidate_experiments", []))
+        if not candidates and any(ep.method == "POST" for ep in net_report.endpoints):
+            for v in (1, 10, 25, 60, 120):
+                candidates.append(
+                    CandidateExperiment(
+                        target_endpoint_or_control=rule_target,
+                        method="POST",
+                        inputs={"subtotal": v, "qty": max(1, int(v // 10))},
+                    ).model_dump(mode="json")
+                )
+        return {
+            **cp,
+            "hypotheses": [h.model_dump(mode="json") for h in hyps],
+            "candidate_experiments": candidates,
+            "llm_tokens_used": int(state.get("llm_tokens_used", 0)) + gen.last_tokens_used,
+        }
 
     async def _node_experiment_selection(self, state: ReverseXGraphState) -> dict[str, Any]:
         cp = await self._checkpoint(state, "experiment_selection")
@@ -560,8 +649,8 @@ class ReverseXWorkflowRunner:
         falsified_ids: list[str] = []
         surviving_ids: list[str] = []
         for h in surviving:
-            pred_key = canonical_outcome_key(predict_rule_output(h.rule_spec, exp.inputs))
-            if pred_key == obs_key:
+            pred = predict_rule_output(h.rule_spec, exp.inputs)
+            if output_matches_prediction(pred, probe_out):
                 h.confirmations += 1
                 surviving_ids.append(h.hypothesis_id)
             else:
@@ -600,42 +689,132 @@ class ReverseXWorkflowRunner:
             ],
         }
 
+    def _default_exporter(self) -> ArtifactExporter:
+        gen_root = self._generated_root or Path(tempfile.mkdtemp(prefix="rx_gen_"))
+        art_root = self._artifacts_root or Path(tempfile.mkdtemp(prefix="rx_art_"))
+        self._generated_root = gen_root
+        self._artifacts_root = art_root
+        return ArtifactExporter(generated_root=gen_root, artifacts_root=art_root)
+
     async def _node_code_synthesis(self, state: ReverseXGraphState) -> dict[str, Any]:
         cp = await self._checkpoint(state, "code_synthesis")
         ir = BehavioralIR.model_validate(state["behavioral_ir"])
-        artifacts = (
-            await self._synthesis_hook(ir, dict(state))
-            if self._synthesis_hook is not None
-            else {
-                "status": "deferred_to_stage_8_10",
-                "entities": len(ir.entities),
-                "rules": len(ir.rules),
-            }
+        # Transfer highest-weight surviving SCARE hypothesis into BehavioralIR rules before codegen
+        hyps = [Hypothesis.model_validate(h) for h in state.get("hypotheses", [])]
+        surviving = sorted(
+            [h for h in hyps if h.status != HypothesisStatus.FALSIFIED],
+            key=lambda h: h.weight,
+            reverse=True,
         )
+        if surviving:
+            from core.domain.behavior import IRRule
+
+            best = surviving[0]
+            ir.rules = [r for r in ir.rules if r.target_endpoint != best.rule_target]
+            ir.rules.append(
+                IRRule(
+                    name=best.name,
+                    category="business_logic",
+                    description=best.description,
+                    predicate_expr=best.rule_spec.expression
+                    or f"{best.rule_spec.rule_kind}({best.rule_spec.params})",
+                    target_endpoint=best.rule_target,
+                    epistemic_status=EpistemicStatus.INFERRED,
+                    confidence_basis=f"scare_weight={best.weight:.3f}",
+                    evidence_refs=list(best.evidence_refs),
+                )
+            )
+        if self._synthesis_hook is not None:
+            artifacts = await self._synthesis_hook(ir, dict(state))
+        else:
+            disc = DiscoveryResult.model_validate(
+                state.get("discovery_result")
+                or {"target_url": state["target_url"], "strategy": "priority"}
+            )
+            net_report = NetworkIntelligenceReport.model_validate(state.get("network_report") or {})
+            artifacts = self._default_exporter().reconstruct_and_export(
+                ir=ir, discovery=disc, network_report=net_report
+            )
         return {
             **cp,
             "job_status": JobStatus.RECONSTRUCTING.value,
+            "behavioral_ir": ir.model_dump(mode="json"),
             "generated_artifacts": artifacts,
         }
 
     async def _node_sandbox_execution(self, state: ReverseXGraphState) -> dict[str, Any]:
         cp = await self._checkpoint(state, "sandbox_execution")
         artifacts = state.get("generated_artifacts", {})
-        sb_status = (
-            await self._sandbox_hook(artifacts)
-            if self._sandbox_hook is not None
-            else {"healthy": True, "mode": "no_sandbox_hook"}
-        )
+        if self._sandbox_hook is not None:
+            sb_status = await self._sandbox_hook(artifacts)
+        elif artifacts.get("project_dir"):
+            backend_dir = Path(str(artifacts["project_dir"])) / "backend"
+            scan = scan_directory(backend_dir)
+            if not scan.passed:
+                sb_status = {"healthy": False, "violations": scan.violations}
+            else:
+                try:
+                    async with IsolatedSandboxRunner().run_backend(backend_dir) as sb_url:
+                        sb_status = {"healthy": True, "sandbox_url": sb_url, "ast_scan": True}
+                except Exception as exc:
+                    sb_status = {"healthy": False, "error": str(exc)}
+        else:
+            sb_status = {"healthy": False, "error": "no_generated_artifacts"}
         return {**cp, "sandbox_status": sb_status}
 
     async def _node_differential_verification(self, state: ReverseXGraphState) -> dict[str, Any]:
         cp = await self._checkpoint(state, "differential_verification")
         ir = BehavioralIR.model_validate(state["behavioral_ir"])
-        report = (
-            await self._verify_hook(ir, state.get("sandbox_status", {}))
-            if self._verify_hook is not None
-            else {"match_rate": 1.0, "counterexamples": []}
-        )
+        if self._verify_hook is not None:
+            report = await self._verify_hook(ir, state.get("sandbox_status", {}))
+        else:
+            net_report = NetworkIntelligenceReport.model_validate(state.get("network_report") or {})
+            traces = list(self._verify_traces or [])
+            if not traces:
+                steps: list[TraceStep] = []
+                for ev in net_report.events:
+                    is_api = (
+                        ev.resource_type in {"fetch", "xhr"}
+                        or "json" in ev.content_type.lower()
+                        or ev.method != "GET"
+                    )
+                    if is_api and ev.method in {"GET", "POST"} and "{id}" not in ev.normalized_path:
+                        payload = ev.request_body if isinstance(ev.request_body, dict) else {}
+                        steps.append(TraceStep(method=ev.method, path=ev.path, payload=payload))
+                for item in state.get("experiment_history", []):
+                    exp_d = item.get("experiment", {})
+                    target_ep = str(exp_d.get("target_endpoint_or_control", ""))
+                    ep_path = target_ep.split(" ", 1)[-1] if " " in target_ep else target_ep
+                    if ep_path.startswith("/") and isinstance(exp_d.get("inputs"), dict):
+                        steps.append(
+                            TraceStep(
+                                method=str(exp_d.get("method", "POST")),
+                                path=ep_path,
+                                payload=exp_d["inputs"],
+                            )
+                        )
+                if steps:
+                    traces = [DifferentialTrace(name="observed_api_regression", steps=steps[:12])]
+
+            proj_dir = state.get("generated_artifacts", {}).get("project_dir")
+            if traces and proj_dir:
+                backend_dir = Path(str(proj_dir)) / "backend"
+                async with IsolatedSandboxRunner().run_backend(backend_dir) as sb_url:
+                    vrep = await DifferentialVerifier().verify(
+                        original_url=state["target_url"],
+                        reconstructed_url=sb_url,
+                        traces=traces,
+                        behavioral_ir=ir,
+                        policy_engine=self._get_policy(state),
+                    )
+                report = vrep.model_dump(mode="json")
+            else:
+                report = {
+                    "total_steps": 0,
+                    "passed_steps": 0,
+                    "match_rate": 1.0,
+                    "counterexamples": [],
+                }
         raw_cxs = report.get("counterexamples", [])
         counterexamples = list(raw_cxs) if isinstance(raw_cxs, list) else []
         return {
@@ -661,23 +840,83 @@ class ReverseXWorkflowRunner:
         cp = await self._checkpoint(state, "code_repair")
         ir = BehavioralIR.model_validate(state["behavioral_ir"])
         repairs = int(state.get("repair_iterations", 0)) + 1
-        artifacts = (
-            await self._repair_hook(
+        if self._repair_hook is not None:
+            artifacts = await self._repair_hook(
                 ir, state.get("counterexamples", []), state.get("generated_artifacts", {})
             )
-            if self._repair_hook is not None
-            else state.get("generated_artifacts", {})
+            return {
+                **cp,
+                "repair_iterations": repairs,
+                "behavioral_ir": ir.model_dump(mode="json"),
+                "generated_artifacts": artifacts,
+            }
+
+        cxs = [CounterexampleRecord.model_validate(c) for c in state.get("counterexamples", [])]
+        by_ep: dict[str, list[CounterexampleRecord]] = {}
+        for cx in cxs:
+            by_ep.setdefault(f"{cx.method} {cx.path}", []).append(cx)
+        any_repaired = False
+        for ep_key, ep_cxs in by_ep.items():
+            match = _synthesize_rule_from_counterexamples(ep_cxs)
+            if match is not None:
+                from core.domain.behavior import IRRule
+
+                any_repaired = True
+                spec, name = match
+                ir.rules = [r for r in ir.rules if r.target_endpoint != ep_key]
+                ir.rules.append(
+                    IRRule(
+                        name=name,
+                        category="business_logic",
+                        description=f"Repaired from {len(ep_cxs)} differential counterexample(s)",
+                        predicate_expr=f"{spec.rule_kind}({spec.params})",
+                        target_endpoint=ep_key,
+                        epistemic_status=EpistemicStatus.INFERRED,
+                        confidence_basis=f"repaired_on_{len(ep_cxs)}_counterexamples",
+                        evidence_refs=[c.counterexample_id for c in ep_cxs],
+                    )
+                )
+        if not any_repaired:
+            max_rep = ScopePolicy.model_validate(
+                state.get("scope_policy") or {}
+            ).max_repair_iterations
+            repairs = max(repairs, max_rep)
+        disc = DiscoveryResult.model_validate(
+            state.get("discovery_result")
+            or {"target_url": state["target_url"], "strategy": "priority"}
         )
-        return {**cp, "repair_iterations": repairs, "generated_artifacts": artifacts}
+        net_report = NetworkIntelligenceReport.model_validate(state.get("network_report") or {})
+        artifacts = self._default_exporter().reconstruct_and_export(
+            ir=ir, discovery=disc, network_report=net_report
+        )
+        return {
+            **cp,
+            "repair_iterations": repairs,
+            "behavioral_ir": ir.model_dump(mode="json"),
+            "generated_artifacts": artifacts,
+        }
 
     async def _node_artifact_export(self, state: ReverseXGraphState) -> dict[str, Any]:
         cp = await self._checkpoint(state, "artifact_export")
         ir = BehavioralIR.model_validate(state["behavioral_ir"])
-        bundle = (
-            await self._export_hook(ir, state.get("generated_artifacts", {}))
-            if self._export_hook is not None
-            else {"exported": True, "ir_rules": len(ir.rules), "ir_unknowns": len(ir.unknowns)}
-        )
+        if self._export_hook is not None:
+            bundle = await self._export_hook(ir, state.get("generated_artifacts", {}))
+        else:
+            existing = dict(state.get("generated_artifacts") or {})
+            arch = existing.get("archive_path")
+            if arch and Path(str(arch)).exists():
+                bundle = existing
+            else:
+                disc = DiscoveryResult.model_validate(
+                    state.get("discovery_result")
+                    or {"target_url": state["target_url"], "strategy": "priority"}
+                )
+                net_report = NetworkIntelligenceReport.model_validate(
+                    state.get("network_report") or {}
+                )
+                bundle = self._default_exporter().reconstruct_and_export(
+                    ir=ir, discovery=disc, network_report=net_report
+                )
         final_status = (
             JobStatus.NEEDS_REVIEW.value
             if state.get("requires_human_review")

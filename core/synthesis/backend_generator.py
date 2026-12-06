@@ -7,7 +7,11 @@ from typing import Any
 
 from core.domain.behavior import BehavioralIR, IRRule
 from core.domain.network import NetworkIntelligenceReport
-from core.synthesis.db_generator import SQLAlchemyPersistenceGenerator, _safe_identifier
+from core.synthesis.db_generator import (
+    SQLAlchemyPersistenceGenerator,
+    _entity_name_from_path_hint,
+    _safe_identifier,
+)
 
 
 def _py_type(json_type: Any) -> str:
@@ -65,6 +69,24 @@ def _extract_rule_code(rule: IRRule) -> str | None:
             f"    if qty < 1 or qty > {cap}:\n"
             f"        raise HTTPException(status_code=409, detail='Requested quantity exceeds learned cap ({cap})')\n"
             f"    return {{'accepted': True, 'qty': qty, 'max_stock': {cap}}}"
+        )
+    if expr.startswith("flat_fee("):
+        m_fee = re.search(r"'fee':\s*([0-9.]+)", expr)
+        fee = float(m_fee.group(1)) if m_fee else 0.0
+        return (
+            f"    base = float(payload.get('subtotal', payload.get('amount', 0.0)))\n"
+            f"    return {{'fee': {fee}, 'total': round(base + {fee}, 2)}}"
+        )
+    if expr.startswith("state_guard("):
+        m_allowed = re.search(r"'allowed_from':\s*(\[[^\]]*\])", expr)
+        m_next = re.search(r"'next_state':\s*'([^']*)'", expr)
+        allowed_lit = m_allowed.group(1) if m_allowed else "[]"
+        next_st = m_next.group(1) if m_next else "ACTIVE"
+        return (
+            f"    cur = str(payload.get('current_state', ''))\n"
+            f"    if cur not in {allowed_lit}:\n"
+            f"        raise HTTPException(status_code=409, detail=f'State transition rejected from {{cur}}')\n"
+            f"    return {{'accepted': True, 'next_state': '{next_st}', 'status_code': 200}}"
         )
     return None
 
@@ -148,11 +170,12 @@ class FastAPIBackendGenerator:
         ]
 
         entity_models = db_meta.get("entities_generated", [])
-        default_orm_cls = (
-            f"{_safe_identifier(str(entity_models[0])).capitalize()}ORM"
-            if isinstance(entity_models, list) and entity_models
-            else "ApprecordORM"
+        entity_orm_map = (
+            {str(e).lower(): f"{_safe_identifier(str(e)).capitalize()}ORM" for e in entity_models}
+            if isinstance(entity_models, list)
+            else {}
         )
+        default_orm_cls = next(iter(entity_orm_map.values())) if entity_orm_map else "ApprecordORM"
 
         evidence_mapping: list[dict[str, Any]] = []
         seen_routes: set[tuple[str, str]] = set()
@@ -165,6 +188,9 @@ class FastAPIBackendGenerator:
             sig = f"{ep.method} {ep.path_template}"
             fn_name = f"handle_{ep.method.lower()}_{idx}"
             ep_rules = rules_by_ep.get(sig, [])
+            orm_cls = entity_orm_map.get(
+                _entity_name_from_path_hint(ep.path_template).lower(), default_orm_cls
+            )
 
             # Service method
             service_lines.append(
@@ -180,7 +206,7 @@ class FastAPIBackendGenerator:
                 service_lines.append(custom_body)
             elif ep.method == "GET" and "{id}" in ep.path_template:
                 service_lines.append(
-                    f"    row = db.get(models.{default_orm_cls}, int(item_id)) if item_id and item_id.isdigit() else None"
+                    f"    row = db.get(models.{orm_cls}, int(item_id)) if item_id and item_id.isdigit() else None"
                 )
                 service_lines.append("    if row is None:")
                 service_lines.append(
@@ -190,18 +216,18 @@ class FastAPIBackendGenerator:
                     "    return {c.name: getattr(row, c.name) for c in row.__table__.columns}"
                 )
             elif ep.method == "GET":
-                service_lines.append(f"    rows = db.query(models.{default_orm_cls}).all()")
+                service_lines.append(f"    rows = db.query(models.{orm_cls}).all()")
                 service_lines.append(
                     "    return {'items': [{c.name: getattr(r, c.name) for c in r.__table__.columns} for r in rows]}"
                 )
             elif ep.method == "POST":
                 service_lines.append(
-                    f"    valid_cols = {{c.name for c in models.{default_orm_cls}.__table__.columns if c.name not in {{'id', 'created_at'}}}}"
+                    f"    valid_cols = {{c.name for c in models.{orm_cls}.__table__.columns if c.name not in {{'id', 'created_at'}}}}"
                 )
                 service_lines.append(
                     "    kwargs = {k: v for k, v in payload.items() if k in valid_cols}"
                 )
-                service_lines.append(f"    row = models.{default_orm_cls}(**kwargs)")
+                service_lines.append(f"    row = models.{orm_cls}(**kwargs)")
                 service_lines.append("    db.add(row)")
                 service_lines.append("    db.commit()")
                 service_lines.append("    db.refresh(row)")
@@ -212,7 +238,7 @@ class FastAPIBackendGenerator:
                 service_lines.append("    return out")
             elif ep.method in {"PUT", "PATCH"}:
                 service_lines.append(
-                    f"    row = db.get(models.{default_orm_cls}, int(item_id)) if item_id and item_id.isdigit() else None"
+                    f"    row = db.get(models.{orm_cls}, int(item_id)) if item_id and item_id.isdigit() else None"
                 )
                 service_lines.append("    if row is None:")
                 service_lines.append(

@@ -116,7 +116,22 @@ class ExperimentSelector:
             expected_post_entropy += p_outcome * h_post
 
         info_gain = max(0.0, h_prior - expected_post_entropy)
-        numerator = info_gain + self._config.lambda_semantic * experiment.semantic_relevance
+
+        if self._config.adaptive_semantic:
+            # Uncertainty-decayed & IG-gated semantic weighting:
+            # 1) Never promote probes with zero information gain.
+            # 2) Decay semantic influence smoothly as hypothesis entropy shrinks.
+            max_entropy = math.log2(len(active)) if len(active) > 1 else 1.0
+            uncertainty = min(1.0, h_prior / max_entropy) if max_entropy > 0 else 0.0
+            eff_lambda = (
+                self._config.lambda_semantic * uncertainty * min(1.0, info_gain)
+                if info_gain > self._config.min_info_gain_threshold
+                else 0.0
+            )
+        else:
+            eff_lambda = self._config.lambda_semantic
+
+        numerator = info_gain + eff_lambda * experiment.semantic_relevance
         denom = (
             1.0
             + self._config.alpha_cost * experiment.estimated_cost

@@ -1,18 +1,21 @@
-"""Isolated sandbox runner for generated applications with scrubbed environment and limits."""
+"""Isolated sandbox runners (Docker & scrubbed subprocess) plus safe redirect-checked HTTP."""
 
 import asyncio
 import os
+import shutil
 import socket
 import subprocess
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
+from typing import Any
 
 import httpx
 
 from core.exceptions import PolicyViolationError
 from core.security.code_scanner import scan_directory
+from core.security.policy import SecurityPolicyEngine
 
 _SAFE_ENV_KEYS = ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP", "PYTHONHOME")
 
@@ -21,6 +24,111 @@ def _free_port() -> int:
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
         s.bind(("127.0.0.1", 0))
         return int(s.getsockname()[1])
+
+
+async def safe_http_request(
+    *,
+    policy: SecurityPolicyEngine,
+    method: str,
+    url: str,
+    json_body: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
+    timeout_sec: float = 5.0,
+    max_redirects: int = 3,
+) -> httpx.Response:
+    """Execute HTTP request enforcing URL/DNS SSRF checks and re-validating redirect hops."""
+    current_url = policy.validate_url(url)
+    validated_method = policy.validate_http_method(method)
+
+    async with httpx.AsyncClient(timeout=timeout_sec, follow_redirects=False) as client:
+        for _ in range(max_redirects + 1):
+            resp = await client.request(
+                validated_method,
+                current_url,
+                headers=headers,
+                json=json_body if validated_method != "GET" else None,
+            )
+            if resp.status_code in {301, 302, 303, 307, 308}:
+                loc = resp.headers.get("location")
+                if not loc:
+                    return resp
+                current_url = policy.validate_redirect(base_url=current_url, location=loc)
+                if resp.status_code == 303:
+                    validated_method = policy.validate_http_method("GET")
+                continue
+            return resp
+    raise PolicyViolationError(f"Exceeded maximum safe redirect hops ({max_redirects})")
+
+
+class DockerSandboxRunner:
+    """Hardened Docker container runner for untrusted reconstructed code."""
+
+    def __init__(
+        self,
+        *,
+        image: str = "python:3.12-slim",
+        memory_limit: str = "256m",
+        cpu_limit: str = "0.5",
+        pids_limit: int = 64,
+        exec_timeout_sec: float = 15.0,
+    ) -> None:
+        self._image = image
+        self._memory = memory_limit
+        self._cpus = cpu_limit
+        self._pids = pids_limit
+        self._timeout = exec_timeout_sec
+
+    @staticmethod
+    def is_available() -> bool:
+        return shutil.which("docker") is not None
+
+    def build_run_command(self, *, backend_dir: Path, port: int, name: str) -> list[str]:
+        """Construct hardened non-root, read-only, network-restricted Docker CLI arguments."""
+        return [
+            "docker",
+            "run",
+            "--rm",
+            "--name",
+            name,
+            "--network",
+            "none",
+            "--read-only",
+            "--tmpfs",
+            "/tmp:rw,noexec,nosuid,size=64m",
+            "--cap-drop=ALL",
+            "--security-opt=no-new-privileges:true",
+            "--user",
+            "65534:65534",
+            "--memory",
+            self._memory,
+            "--cpus",
+            self._cpus,
+            "--pids-limit",
+            str(self._pids),
+            "-e",
+            "DATABASE_URL=sqlite:////tmp/sandbox.db",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "-v",
+            f"{backend_dir.resolve()}:/app:ro",
+            "-w",
+            "/app",
+            self._image,
+            "python",
+            "-m",
+            "uvicorn",
+            "main:app",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ]
+
+    def verify_available_or_raise(self) -> None:
+        if not self.is_available():
+            raise RuntimeError(
+                "Docker daemon/CLI is not installed on this host; cannot launch container sandbox."
+            )
 
 
 class IsolatedSandboxRunner:
@@ -79,7 +187,7 @@ class IsolatedSandboxRunner:
         )
         base_url = f"http://127.0.0.1:{port}"
         try:
-            async with httpx.AsyncClient(timeout=2.0) as client:
+            async with httpx.AsyncClient(timeout=2.0, follow_redirects=False) as client:
                 deadline = asyncio.get_running_loop().time() + self._startup_timeout
                 healthy = False
                 while asyncio.get_running_loop().time() < deadline:
