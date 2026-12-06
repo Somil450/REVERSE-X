@@ -185,3 +185,38 @@ cd apps/dashboard; npm install; npm run dev
 
 ### 6. Acceptance Criteria Verification
 - Generated FastAPI + SQLAlchemy backend starts independently without calling the original target, preserves state across restarts, enforces learned business logic, and wires React/TS frontend operations to the reconstructed API. **GATES PASSED.**
+
+---
+
+## Stages 11–13 — Differential Verification & Repair, Premium Dashboard, and Sandbox Security
+
+- **Status:** COMPLETED (Acceptance Gates Passed)
+- **Date:** 2026-12-06
+
+### 1. Files Created
+- **Stage 11 (Verification & Repair):** [core/domain/verification.py](core/domain/verification.py), [core/verification/sandbox.py](core/verification/sandbox.py), [core/verification/differential.py](core/verification/differential.py), [core/repair/repair_engine.py](core/repair/repair_engine.py)
+- **Stage 13 (Security Guardrails):** [core/security/guardrails.py](core/security/guardrails.py)
+- **Execution & Workspace API:** [core/orchestration/service.py](core/orchestration/service.py), [apps/api/routers/workspaces.py](apps/api/routers/workspaces.py)
+- **Stage 12 (Dashboard Components):** [apps/dashboard/src/types.ts](apps/dashboard/src/types.ts), [apps/dashboard/src/components/StateGraphView.tsx](apps/dashboard/src/components/StateGraphView.tsx), [apps/dashboard/src/components/CodeExplorer.tsx](apps/dashboard/src/components/CodeExplorer.tsx), [apps/dashboard/src/components/IntelligenceCharts.tsx](apps/dashboard/src/components/IntelligenceCharts.tsx)
+- **Tests:** [tests/integration/test_verification_and_repair.py](tests/integration/test_verification_and_repair.py), [tests/integration/test_api_workspace.py](tests/integration/test_api_workspace.py)
+
+### 2. Files Modified
+- [apps/api/main.py](apps/api/main.py), [apps/dashboard/package.json](apps/dashboard/package.json), [apps/dashboard/src/App.tsx](apps/dashboard/src/App.tsx), [DEVELOPMENT_STATUS.md](DEVELOPMENT_STATUS.md)
+
+### 3. Architecture Decisions & Technologies
+- `IsolatedSandboxRunner` scrubs host API secrets from subprocess `env`, runs static AST safety scan (`scan_directory`) prior to launch, isolates DB storage to `sandbox_isolated.db`, and streams logs to `sandbox.log` to avoid pipe deadlocks.
+- `DifferentialVerifier` normalizes timestamps, UUIDs, and dynamic keys (`<DYNAMIC:*>`) before comparing status codes and response payloads.
+- `BoundedRepairEngine` synthesizes candidate rule patches from counterexamples (requiring non-vacuous overlapping output keys), regenerates the backend, and re-runs regression verification with a strict no-progress/iteration bound.
+- Dashboard integrates `@xyflow/react` (interactive state graph), `@monaco-editor/react` (read-only generated file explorer), `recharts` (SCARE entropy trajectory), and live WebSocket updates across 6 workspaces backed strictly by live API endpoints.
+
+### 4. Tests Executed & Actual Results
+- `ruff check .` & `ruff format --check .`: Passed (`All checks passed!`, `116 files already formatted`).
+- `mypy core adapters apps`: Passed (`Success: no issues found in 82 source files`).
+- `pytest -v`: **36 passed in 45.11s** (including `test_incomplete_reconstruction_repairs_via_counterexamples`, `test_sandbox_blocks_unsafe_generated_code_and_guardrails`, and `test_end_to_end_job_execution_workspace_and_export`).
+- `apps/dashboard` `npm run build` (`tsc -b && vite build`): Passed (`2026 modules transformed`, built in `16.02s`).
+
+### 5. Known Limitations (Stages 11–13)
+- Subprocess isolation with scrubbed env and AST scanning is verified locally; Linux/Docker container isolation (`--read-only`, `--cap-drop=ALL`, network namespace isolation) is configured via Docker artifacts but requires a Docker daemon to execute in production.
+
+### 6. Acceptance Criteria Verification
+- Incomplete reconstructions improve via counterexample-driven repair without breaking passing routes, unsafe generated code and path-traversal attempts are blocked, and every dashboard view connects to real backend APIs. **GATES PASSED.**

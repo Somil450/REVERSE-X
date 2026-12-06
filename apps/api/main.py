@@ -7,11 +7,13 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from adapters.database.repositories import SQLAlchemyJobRepository, SQLAlchemyProjectRepository
 from adapters.database.session import DatabaseManager
-from apps.api.routers import health, jobs, projects
+from apps.api.routers import health, jobs, projects, workspaces
 from core.config import Settings, get_settings
 from core.exceptions import ReverseXError
 from core.logging import configure_logging, get_logger
+from core.orchestration.service import AnalysisExecutionService
 
 logger = get_logger(__name__)
 
@@ -32,6 +34,11 @@ def create_app(
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         app.state.settings = cfg
         app.state.db_manager = managed_db
+        app.state.exec_service = AnalysisExecutionService(
+            settings=cfg,
+            project_repo=SQLAlchemyProjectRepository(managed_db.session_factory),
+            job_repo=SQLAlchemyJobRepository(managed_db.session_factory),
+        )
         logger.info("api_starting", app_name=cfg.app_name, env=cfg.app_env)
         yield
         logger.info("api_shutting_down")
@@ -68,6 +75,7 @@ def create_app(
     app.include_router(health.router)
     app.include_router(projects.router)
     app.include_router(jobs.router)
+    app.include_router(workspaces.router)
     return app
 
 

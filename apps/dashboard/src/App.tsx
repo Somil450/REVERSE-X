@@ -1,59 +1,117 @@
-import { useEffect, useState } from "react";
-import { Activity, ShieldCheck, Cpu, Play, Plus } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  Brain,
+  Code2,
+  Cpu,
+  Download,
+  FlaskConical,
+  Globe,
+  Pause,
+  Play,
+  Plus,
+  RefreshCw,
+  ShieldCheck,
+  XCircle,
+} from "lucide-react";
+import CodeExplorer from "./components/CodeExplorer";
+import IntelligenceCharts from "./components/IntelligenceCharts";
+import StateGraphView from "./components/StateGraphView";
+import type { AnalysisJob, HealthStatus, JobWorkspace, Project, SystemMetrics } from "./types";
 
-interface HealthStatus {
-  status: string;
-  app_name: string;
-  environment: string;
-  database: string;
-}
-
-interface Project {
-  id: string;
-  name: string;
-  target_url: string;
-  description: string;
-  created_at: string;
-}
-
-interface AnalysisJob {
-  id: string;
-  project_id: string;
-  status: string;
-  current_node: string;
-  actions_executed: number;
-  experiments_executed: number;
-  created_at: string;
-}
+type WorkspaceTab =
+  | "overview"
+  | "live"
+  | "intelligence"
+  | "reconstruction"
+  | "verification"
+  | "export";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 
 export default function App() {
+  const [tab, setTab] = useState<WorkspaceTab>("overview");
   const [health, setHealth] = useState<HealthStatus | null>(null);
+  const [metrics, setMetrics] = useState<SystemMetrics | null>(null);
   const [projects, setProjects] = useState<Project[]>([]);
   const [jobs, setJobs] = useState<AnalysisJob[]>([]);
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null);
+  const [workspace, setWorkspace] = useState<JobWorkspace | null>(null);
+  const [selectedFile, setSelectedFile] = useState<string | null>(null);
+  const [fileContent, setFileContent] = useState<string>("");
+  const [liveFeed, setLiveFeed] = useState<string[]>([]);
+
+  // New Project form
   const [name, setName] = useState("");
   const [targetUrl, setTargetUrl] = useState("");
+  const [allowLocal, setAllowLocal] = useState(true);
+  const [maxPages, setMaxPages] = useState(10);
+  const [maxActions, setMaxActions] = useState(30);
   const [error, setError] = useState<string | null>(null);
 
-  async function loadAll() {
+  const loadCore = useCallback(async () => {
     try {
-      const [hRes, pRes, jRes] = await Promise.all([
+      const [hRes, mRes, pRes, jRes] = await Promise.all([
         fetch(`${API_BASE}/health/ready`),
+        fetch(`${API_BASE}/api/v1/system/metrics`),
         fetch(`${API_BASE}/api/v1/projects`),
         fetch(`${API_BASE}/api/v1/jobs`),
       ]);
       if (hRes.ok) setHealth(await hRes.json());
+      if (mRes.ok) setMetrics(await mRes.json());
       if (pRes.ok) setProjects(await pRes.json());
-      if (jRes.ok) setJobs(await jRes.json());
+      if (jRes.ok) {
+        const jobList: AnalysisJob[] = await jRes.json();
+        setJobs(jobList);
+        if (!selectedJobId && jobList.length > 0) {
+          setSelectedJobId(jobList[0].id);
+        }
+      }
     } catch {
-      setError("API unreachable. Start FastAPI backend on port 8000.");
+      setError("Backend API unreachable. Start uvicorn on port 8000.");
+    }
+  }, [selectedJobId]);
+
+  const loadWorkspace = useCallback(async (jobId: string) => {
+    const res = await fetch(`${API_BASE}/api/v1/jobs/${jobId}/workspace`);
+    if (res.ok) {
+      const data: JobWorkspace = await res.json();
+      setWorkspace(data);
+      if (data.generated_files.length > 0 && !selectedFile) {
+        void loadFile(jobId, data.generated_files[0]);
+      }
+    }
+  }, [selectedFile]);
+
+  async function loadFile(jobId: string, path: string) {
+    setSelectedFile(path);
+    const res = await fetch(
+      `${API_BASE}/api/v1/jobs/${jobId}/files?path=${encodeURIComponent(path)}`
+    );
+    if (res.ok) {
+      const data = await res.json();
+      setFileContent(data.content ?? "");
     }
   }
 
   useEffect(() => {
-    void loadAll();
-  }, []);
+    void loadCore();
+  }, [loadCore]);
+
+  useEffect(() => {
+    if (!selectedJobId) return;
+    void loadWorkspace(selectedJobId);
+
+    const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
+    const wsHost = API_BASE ? API_BASE.replace(/^http/, "ws") : `${wsProto}//${window.location.host}`;
+    const ws = new WebSocket(`${wsHost}/api/v1/jobs/${selectedJobId}/ws`);
+    ws.onmessage = (ev) => {
+      setLiveFeed((prev) => [ev.data, ...prev].slice(0, 40));
+      void loadCore();
+      void loadWorkspace(selectedJobId);
+    };
+    return () => ws.close();
+  }, [selectedJobId, loadCore, loadWorkspace]);
 
   async function handleCreateProject(e: React.FormEvent) {
     e.preventDefault();
@@ -61,7 +119,15 @@ export default function App() {
     const res = await fetch(`${API_BASE}/api/v1/projects`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, target_url: targetUrl }),
+      body: JSON.stringify({
+        name,
+        target_url: targetUrl,
+        scope_policy: {
+          allow_local_benchmark: allowLocal,
+          max_pages: maxPages,
+          max_actions: maxActions,
+        },
+      }),
     });
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
@@ -70,152 +136,498 @@ export default function App() {
     }
     setName("");
     setTargetUrl("");
-    await loadAll();
+    await loadCore();
   }
 
-  async function handleStartJob(projectId: string) {
+  async function handleCreateAndRunJob(projectId: string) {
     setError(null);
-    const res = await fetch(`${API_BASE}/api/v1/jobs`, {
+    const createRes = await fetch(`${API_BASE}/api/v1/jobs`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: projectId, auto_start: true }),
+      body: JSON.stringify({ project_id: projectId, auto_start: false }),
     });
-    if (!res.ok) {
-      const data = await res.json().catch(() => ({}));
-      setError(data.message ?? "Failed to start job");
+    if (!createRes.ok) {
+      const data = await createRes.json().catch(() => ({}));
+      setError(data.message ?? "Failed to create job");
       return;
     }
-    await loadAll();
+    const job: AnalysisJob = await createRes.json();
+    setSelectedJobId(job.id);
+    await fetch(`${API_BASE}/api/v1/jobs/${job.id}/run`, { method: "POST" });
+    await loadCore();
+    await loadWorkspace(job.id);
   }
+
+  async function handleJobControl(jobId: string, action: "pause" | "cancel" | "run") {
+    await fetch(`${API_BASE}/api/v1/jobs/${jobId}/${action}`, { method: "POST" });
+    await loadCore();
+    await loadWorkspace(jobId);
+  }
+
+  const tabs: Array<{ id: WorkspaceTab; label: string; icon: React.ReactNode }> = [
+    { id: "overview", label: "Overview", icon: <Cpu className="h-4 w-4" /> },
+    { id: "live", label: "Live Reverse Eng.", icon: <Globe className="h-4 w-4" /> },
+    { id: "intelligence", label: "SCARE Intelligence", icon: <Brain className="h-4 w-4" /> },
+    { id: "reconstruction", label: "Reconstruction", icon: <Code2 className="h-4 w-4" /> },
+    { id: "verification", label: "Verification", icon: <FlaskConical className="h-4 w-4" /> },
+    { id: "export", label: "Export & Evidence", icon: <Download className="h-4 w-4" /> },
+  ];
 
   return (
     <div className="min-h-screen bg-slate-950 text-slate-100">
-      <header className="border-b border-slate-800 bg-slate-900/70 px-6 py-4">
-        <div className="mx-auto flex max-w-6xl items-center justify-between">
+      <header className="border-b border-slate-800 bg-slate-900/80 px-6 py-3">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <Cpu className="h-6 w-6 text-cyan-400" />
             <div>
-              <h1 className="text-lg font-semibold tracking-tight">REVERSE-X</h1>
+              <h1 className="text-base font-semibold tracking-tight">REVERSE-X</h1>
               <p className="text-xs text-slate-400">
-                Autonomous Evidence-Driven Software Reconstruction
+                Autonomous Evidence-Driven Software Reverse Engineering Platform
               </p>
             </div>
           </div>
-          <div className="flex items-center gap-3 text-xs">
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-3 py-1">
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950 px-3 py-1">
               <Activity className="h-3.5 w-3.5 text-emerald-400" />
-              API: {health ? `${health.status} (${health.database})` : "connecting..."}
+              {health ? `${health.status} (${health.database})` : "connecting..."}
             </span>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-900 px-3 py-1">
+            <span className="inline-flex items-center gap-1.5 rounded-full border border-slate-700 bg-slate-950 px-3 py-1">
               <ShieldCheck className="h-3.5 w-3.5 text-cyan-400" />
-              Policy Guard Active
+              Projects: {metrics?.total_projects ?? 0} · Jobs: {metrics?.total_jobs ?? 0}
             </span>
+            {selectedJobId && (
+              <button
+                onClick={() => void loadWorkspace(selectedJobId)}
+                className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-900 px-3 py-1 hover:border-cyan-500"
+              >
+                <RefreshCw className="h-3 w-3" />
+                Refresh
+              </button>
+            )}
           </div>
         </div>
+
+        <nav className="mx-auto mt-3 flex max-w-7xl flex-wrap gap-1">
+          {tabs.map((t) => (
+            <button
+              key={t.id}
+              onClick={() => setTab(t.id)}
+              className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition ${
+                tab === t.id
+                  ? "bg-cyan-500 text-slate-950"
+                  : "text-slate-300 hover:bg-slate-800"
+              }`}
+            >
+              {t.icon}
+              {t.label}
+            </button>
+          ))}
+        </nav>
       </header>
 
-      <main className="mx-auto grid max-w-6xl gap-6 p-6 md:grid-cols-3">
-        <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-          <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-300">
-            New Analysis Project
-          </h2>
-          {error && (
-            <div className="mb-3 rounded border border-rose-500/40 bg-rose-950/40 p-2.5 text-xs text-rose-200">
-              {error}
-            </div>
-          )}
-          <form onSubmit={handleCreateProject} className="space-y-3">
-            <div>
-              <label className="mb-1 block text-xs text-slate-400">Project Name</label>
-              <input
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                required
-                placeholder="CartCore Benchmark"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm focus:border-cyan-400 focus:outline-none"
-              />
-            </div>
-            <div>
-              <label className="mb-1 block text-xs text-slate-400">Authorized Target URL</label>
-              <input
-                value={targetUrl}
-                onChange={(e) => setTargetUrl(e.target.value)}
-                required
-                type="url"
-                placeholder="http://127.0.0.1:9001"
-                className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm focus:border-cyan-400 focus:outline-none"
-              />
-            </div>
-            <button
-              type="submit"
-              className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-cyan-400"
-            >
-              <Plus className="h-4 w-4" />
-              Register Project
-            </button>
-          </form>
-        </section>
-
-        <section className="space-y-6 md:col-span-2">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-300">
-              Projects ({projects.length})
-            </h2>
-            {projects.length === 0 ? (
-              <p className="text-sm text-slate-500">No projects registered yet.</p>
-            ) : (
-              <div className="space-y-2">
-                {projects.map((proj) => (
-                  <div
-                    key={proj.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-4 py-3"
-                  >
-                    <div>
-                      <div className="font-medium text-slate-100">{proj.name}</div>
-                      <div className="font-mono text-xs text-slate-400">{proj.target_url}</div>
-                    </div>
-                    <button
-                      onClick={() => void handleStartJob(proj.id)}
-                      className="inline-flex items-center gap-1.5 rounded-md border border-cyan-500/40 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/20"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      Create Job
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
+      <main className="mx-auto max-w-7xl p-6">
+        {error && (
+          <div className="mb-4 rounded-lg border border-rose-500/40 bg-rose-950/40 p-3 text-xs text-rose-200">
+            {error}
           </div>
+        )}
 
-          <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
-            <h2 className="mb-3 text-sm font-semibold uppercase tracking-wider text-slate-300">
-              Analysis Jobs ({jobs.length})
-            </h2>
-            {jobs.length === 0 ? (
-              <p className="text-sm text-slate-500">No analysis jobs created yet.</p>
-            ) : (
-              <div className="space-y-2">
-                {jobs.map((job) => (
-                  <div
-                    key={job.id}
-                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-4 py-3 text-sm"
-                  >
-                    <div>
-                      <div className="font-mono text-xs text-slate-300">{job.id}</div>
-                      <div className="text-xs text-slate-500">
-                        Node: {job.current_node} · Actions: {job.actions_executed} · Experiments:{" "}
-                        {job.experiments_executed}
+        {tab === "overview" && (
+          <div className="grid gap-6 lg:grid-cols-3">
+            <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+              <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                New Authorized Analysis Target
+              </h2>
+              <form onSubmit={handleCreateProject} className="space-y-3 text-xs">
+                <div>
+                  <label className="mb-1 block text-slate-400">Project Name</label>
+                  <input
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    required
+                    placeholder="CartCore Benchmark"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div>
+                  <label className="mb-1 block text-slate-400">Target URL</label>
+                  <input
+                    value={targetUrl}
+                    onChange={(e) => setTargetUrl(e.target.value)}
+                    required
+                    type="url"
+                    placeholder="http://127.0.0.1:9001"
+                    className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
+                  />
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="mb-1 block text-slate-400">Max Pages</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={100}
+                      value={maxPages}
+                      onChange={(e) => setMaxPages(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">Max Actions</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={500}
+                      value={maxActions}
+                      onChange={(e) => setMaxActions(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    />
+                  </div>
+                </div>
+                <label className="flex items-center gap-2 text-slate-300">
+                  <input
+                    type="checkbox"
+                    checked={allowLocal}
+                    onChange={(e) => setAllowLocal(e.target.checked)}
+                  />
+                  Allow controlled local benchmark loopback
+                </label>
+                <button
+                  type="submit"
+                  className="inline-flex w-full items-center justify-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-cyan-400"
+                >
+                  <Plus className="h-4 w-4" />
+                  Register Project
+                </button>
+              </form>
+            </section>
+
+            <section className="space-y-6 lg:col-span-2">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Registered Targets ({projects.length})
+                </h2>
+                <div className="space-y-2">
+                  {projects.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/70 px-4 py-3"
+                    >
+                      <div>
+                        <div className="text-sm font-medium">{p.name}</div>
+                        <div className="font-mono text-xs text-slate-400">{p.target_url}</div>
+                      </div>
+                      <button
+                        onClick={() => void handleCreateAndRunJob(p.id)}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25"
+                      >
+                        <Play className="h-3.5 w-3.5" />
+                        Run Analysis
+                      </button>
+                    </div>
+                  ))}
+                  {projects.length === 0 && (
+                    <p className="text-sm text-slate-500">No targets registered yet.</p>
+                  )}
+                </div>
+              </div>
+
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Analysis Jobs ({jobs.length})
+                </h2>
+                <div className="space-y-2">
+                  {jobs.map((j) => (
+                    <div
+                      key={j.id}
+                      onClick={() => setSelectedJobId(j.id)}
+                      className={`flex cursor-pointer items-center justify-between rounded-lg border px-4 py-3 text-xs transition ${
+                        selectedJobId === j.id
+                          ? "border-cyan-500/60 bg-cyan-950/20"
+                          : "border-slate-800 bg-slate-950/70"
+                      }`}
+                    >
+                      <div>
+                        <div className="font-mono text-slate-200">{j.id}</div>
+                        <div className="text-slate-400">Node: {j.current_node}</div>
+                        {j.error_message && (
+                          <div className="text-rose-400">{j.error_message}</div>
+                        )}
+                      </div>
+                      <div className="flex items-center gap-2">
+                        <span className="rounded-full border border-slate-700 px-2.5 py-0.5 font-mono text-cyan-300">
+                          {j.status}
+                        </span>
+                        <button
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            void handleJobControl(j.id, "pause");
+                          }}
+                          title="Pause"
+                          className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                        >
+                          <Pause className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          onClick={(ev) => {
+                            ev.stopPropagation();
+                            void handleJobControl(j.id, "cancel");
+                          }}
+                          title="Cancel"
+                          className="rounded p-1 text-rose-400 hover:bg-slate-800"
+                        >
+                          <XCircle className="h-3.5 w-3.5" />
+                        </button>
                       </div>
                     </div>
-                    <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-mono text-xs text-cyan-300">
-                      {job.status}
-                    </span>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
+            </section>
+          </div>
+        )}
+
+        {tab === "live" && (
+          <div className="space-y-6">
+            <div className="grid gap-4 md:grid-cols-3">
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                <div className="text-xs text-slate-400">Pages Discovered</div>
+                <div className="mt-1 text-2xl font-semibold">
+                  {workspace?.discovery?.pages_visited ?? 0}
+                </div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                <div className="text-xs text-slate-400">Actions Executed</div>
+                <div className="mt-1 text-2xl font-semibold">{workspace?.actions.length ?? 0}</div>
+              </div>
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                <div className="text-xs text-slate-400">Observed Endpoints</div>
+                <div className="mt-1 text-2xl font-semibold">
+                  {workspace?.network_report?.endpoints.length ?? 0}
+                </div>
+              </div>
+            </div>
+
+            <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+              <h2 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                Application State & Transition Graph (React Flow)
+              </h2>
+              <StateGraphView ir={workspace?.behavioral_ir ?? null} />
+            </section>
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  API Endpoint Explorer
+                </h3>
+                <div className="space-y-2 text-xs">
+                  {(workspace?.network_report?.endpoints ?? []).map((ep) => (
+                    <div
+                      key={ep.endpoint_id}
+                      className="rounded border border-slate-800 bg-slate-950 p-2.5"
+                    >
+                      <div className="flex items-center justify-between font-mono">
+                        <span className="text-cyan-300">
+                          {ep.method} {ep.path_template}
+                        </span>
+                        <span className="text-slate-400">{ep.epistemic_status}</span>
+                      </div>
+                      <div className="mt-1 text-slate-400">
+                        Observed: {ep.observed_count} · Statuses: {ep.status_codes.join(", ")}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Live WebSocket Stream & Action Timeline
+                </h3>
+                <div className="max-h-64 space-y-1.5 overflow-y-auto font-mono text-xs">
+                  {liveFeed.map((msg, idx) => (
+                    <div key={idx} className="rounded bg-slate-950 px-2 py-1 text-emerald-300">
+                      {msg}
+                    </div>
+                  ))}
+                  {(workspace?.actions ?? []).map((a) => (
+                    <div key={a.action_id} className="rounded bg-slate-950 px-2 py-1 text-slate-300">
+                      [{a.execution_outcome}] {a.action_type} → {a.element_identifier}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+          </div>
+        )}
+
+        {tab === "intelligence" && (
+          <div className="space-y-6">
+            <IntelligenceCharts results={workspace?.scare_results ?? []} />
+
+            <div className="grid gap-6 lg:grid-cols-2">
+              <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Learned Business Rules ({workspace?.behavioral_ir?.rules.length ?? 0})
+                </h3>
+                <div className="space-y-2 text-xs">
+                  {(workspace?.behavioral_ir?.rules ?? []).map((r) => (
+                    <div key={r.rule_id} className="rounded border border-slate-800 bg-slate-950 p-3">
+                      <div className="flex justify-between font-medium text-cyan-300">
+                        <span>{r.name}</span>
+                        <span className="font-mono text-slate-400">{r.epistemic_status}</span>
+                      </div>
+                      <p className="mt-1 text-slate-400">{r.description}</p>
+                      <div className="mt-1 font-mono text-[11px] text-slate-500">
+                        Evidence refs: {r.evidence_refs.length}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </section>
+
+              <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                  Unresolved Behavior & Evidence ({workspace?.evidence.length ?? 0})
+                </h3>
+                <div className="space-y-2 text-xs">
+                  {(workspace?.behavioral_ir?.unknowns ?? []).map((u) => (
+                    <div
+                      key={u.unknown_id}
+                      className="rounded border border-amber-500/30 bg-amber-950/20 p-3"
+                    >
+                      <div className="font-medium text-amber-300">
+                        {u.area} ({u.reason})
+                      </div>
+                      <p className="mt-1 text-slate-300">{u.description}</p>
+                    </div>
+                  ))}
+                  {(workspace?.evidence ?? []).slice(0, 12).map((ev) => (
+                    <div
+                      key={ev.evidence_id}
+                      className="flex justify-between rounded border border-slate-800 bg-slate-950 px-3 py-2 font-mono"
+                    >
+                      <span>{ev.kind}</span>
+                      <span className="text-slate-400">{ev.source_ref}</span>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            </div>
+          </div>
+        )}
+
+        {tab === "reconstruction" && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+              <span>
+                Static AST Safety Scan:{" "}
+                <strong
+                  className={
+                    workspace?.reconstruction?.static_scan_passed
+                      ? "text-emerald-400"
+                      : "text-amber-400"
+                  }
+                >
+                  {workspace?.reconstruction
+                    ? workspace.reconstruction.static_scan_passed
+                      ? "PASSED"
+                      : "FAILED"
+                    : "Not run"}
+                </strong>
+              </span>
+              <span className="font-mono text-slate-400">
+                Entities: {workspace?.behavioral_ir?.entities.length ?? 0}
+              </span>
+            </div>
+            <CodeExplorer
+              files={workspace?.generated_files ?? []}
+              selectedPath={selectedFile}
+              fileContent={fileContent}
+              onSelectFile={(path) => {
+                if (selectedJobId) void loadFile(selectedJobId, path);
+              }}
+            />
+          </div>
+        )}
+
+        {tab === "verification" && (
+          <div className="space-y-6">
+            {!workspace?.repair_summary ? (
+              <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-6 text-sm text-slate-500">
+                No differential verification run recorded for this job yet.
+              </div>
+            ) : (
+              <>
+                <div className="grid gap-4 md:grid-cols-3">
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                    <div className="text-xs text-slate-400">Initial Match Rate</div>
+                    <div className="mt-1 text-2xl font-semibold">
+                      {(workspace.repair_summary.initial_report.match_rate * 100).toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                    <div className="text-xs text-slate-400">Final Match Rate</div>
+                    <div className="mt-1 text-2xl font-semibold text-emerald-400">
+                      {(workspace.repair_summary.final_report.match_rate * 100).toFixed(1)}%
+                    </div>
+                  </div>
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/60 p-4">
+                    <div className="text-xs text-slate-400">Repair Iterations</div>
+                    <div className="mt-1 text-2xl font-semibold">
+                      {workspace.repair_summary.attempts.length} (
+                      {workspace.repair_summary.stopped_reason})
+                    </div>
+                  </div>
+                </div>
+
+                <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
+                  <h3 className="mb-3 text-xs font-semibold uppercase tracking-wider text-slate-300">
+                    Remaining Counterexamples (
+                    {workspace.repair_summary.final_report.counterexamples.length})
+                  </h3>
+                  <div className="space-y-2 text-xs">
+                    {workspace.repair_summary.final_report.counterexamples.map((cx) => (
+                      <div
+                        key={cx.counterexample_id}
+                        className="rounded border border-rose-500/30 bg-rose-950/20 p-3 font-mono"
+                      >
+                        {cx.method} {cx.path} — {cx.mismatch_reason}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              </>
             )}
           </div>
-        </section>
+        )}
+
+        {tab === "export" && (
+          <div className="space-y-4 rounded-xl border border-slate-800 bg-slate-900/60 p-6">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div>
+                <h2 className="text-base font-semibold">Export Complete Reconstructed Bundle</h2>
+                <p className="text-xs text-slate-400">
+                  Includes standalone FastAPI backend, SQLAlchemy/SQLite persistence, React/TS
+                  frontend, Docker Compose, Behavioral IR, OpenAPI spec, and Evidence Report.
+                </p>
+              </div>
+              {selectedJobId && workspace?.reconstruction?.archive_path && (
+                <a
+                  href={`${API_BASE}/api/v1/jobs/${selectedJobId}/export`}
+                  className="inline-flex items-center gap-2 rounded-lg bg-cyan-500 px-4 py-2 text-sm font-medium text-slate-950 hover:bg-cyan-400"
+                >
+                  <Download className="h-4 w-4" />
+                  Download .ZIP Archive
+                </a>
+              )}
+            </div>
+            <pre className="max-h-96 overflow-auto rounded-lg border border-slate-800 bg-slate-950 p-4 text-xs text-slate-300">
+              {JSON.stringify(workspace?.behavioral_ir ?? { status: "no_ir_yet" }, null, 2)}
+            </pre>
+          </div>
+        )}
       </main>
     </div>
   );
