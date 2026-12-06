@@ -1,0 +1,176 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" role="img" aria-label="17-Node LangGraph Workflow Diagram">
+  <defs>
+    <marker id="lg-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="lg-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="lg-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/>
+    </marker>
+    <marker id="lg-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect width="1160" height="660" rx="14" fill="#020617"/>
+  <text x="32" y="38" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f8fafc">LangGraph 17-Node Orchestration Workflow (core/orchestration/graph.py)</text>
+  <text x="32" y="58" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#94a3b8">Typed ReverseXGraphState with conditional routing, MemorySaver checkpointing, and human-in-the-loop NEEDS_REVIEW gates</text>
+
+  <!-- Phase 1: Validation & Discovery -->
+  <rect x="28" y="80" width="1104" height="120" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="44" y="102" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#38bdf8">PHASE 1 · SCOPE VALIDATION &amp; DISCOVERY</text>
+
+  <rect x="44" y="116" width="144" height="52" rx="8" fill="#1e293b" stroke="#38bdf8"/>
+  <text x="116" y="140" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">1. scope_validation</text>
+  <text x="116" y="156" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Allowlist + SSRF</text>
+
+  <line x1="188" y1="142" x2="226" y2="142" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+  <text x="207" y="134" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">valid</text>
+
+  <rect x="230" y="116" width="174" height="52" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="317" y="140" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">2. application_discovery</text>
+  <text x="317" y="156" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Playwright + Graph</text>
+
+  <line x1="404" y1="142" x2="438" y2="142" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+
+  <rect x="442" y="116" width="156" height="52" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="520" y="140" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">3. semantic_analysis</text>
+  <text x="520" y="156" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Controls &amp; Domain</text>
+
+  <line x1="598" y1="142" x2="632" y2="142" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+
+  <rect x="636" y="116" width="144" height="52" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="708" y="140" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">4. action_planning</text>
+  <text x="708" y="156" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Command Queue</text>
+
+  <line x1="780" y1="142" x2="814" y2="142" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+
+  <rect x="818" y="116" width="148" height="52" rx="8" fill="#172554" stroke="#22d3ee"/>
+  <text x="892" y="140" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#67e8f9">5. policy_validation</text>
+  <text x="892" y="156" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#bae6fd">Hard Gate</text>
+
+  <!-- Invalid & Needs Review endpoints -->
+  <line x1="116" y1="168" x2="116" y2="188" stroke="#fb7185" stroke-width="1.5"/>
+  <text x="124" y="186" font-family="ui-monospace, monospace" font-size="9" fill="#fda4af">invalid → END (FAILED)</text>
+
+  <line x1="966" y1="142" x2="1002" y2="142" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#lg-amber)"/>
+  <rect x="1006" y="116" width="114" height="52" rx="8" fill="#451a03" stroke="#f59e0b"/>
+  <text x="1063" y="139" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#fcd34d">END</text>
+  <text x="1063" y="155" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#fde68a">NEEDS_REVIEW</text>
+
+  <!-- Phase 2: Execution, Evidence & SCARE Active Learning -->
+  <rect x="28" y="218" width="1104" height="218" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="44" y="240" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#38bdf8">PHASE 2 · EXECUTION, BEHAVIORAL IR &amp; SCARE ACTIVE LEARNING</text>
+
+  <!-- Connect 5 -> 6 -->
+  <line x1="892" y1="168" x2="892" y2="254" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+  <text x="900" y="200" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">approved</text>
+
+  <rect x="802" y="258" width="180" height="52" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="892" y="282" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">6. browser_execution</text>
+  <text x="892" y="298" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">UI Action / SCARE Probe</text>
+
+  <line x1="802" y1="284" x2="734" y2="284" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+
+  <rect x="538" y="258" width="192" height="52" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="634" y="282" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">7. evidence_collection</text>
+  <text x="634" y="298" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Network Correlation</text>
+
+  <!-- Loop 7 -> 4 (more actions) -->
+  <path d="M 634 258 L 634 206 L 708 206 L 708 172" fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#lg-arr)"/>
+  <text x="640" y="200" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">more actions</text>
+
+  <!-- 7 -> 8 -->
+  <line x1="538" y1="284" x2="466" y2="284" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+  <text x="502" y="276" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">done</text>
+
+  <rect x="230" y="258" width="232" height="52" rx="8" fill="#082f49" stroke="#38bdf8"/>
+  <text x="346" y="282" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">8. behavioral_model_construction</text>
+  <text x="346" y="298" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#bae6fd">AALpy RPNI + EFSM IR</text>
+
+  <!-- 8 -> 9 -->
+  <line x1="346" y1="310" x2="346" y2="354" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+
+  <rect x="230" y="358" width="232" height="54" rx="8" fill="#082f49" stroke="#38bdf8"/>
+  <text x="346" y="382" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">9. hypothesis_generation</text>
+  <text x="346" y="398" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#bae6fd">Templates + LLM Proposals</text>
+
+  <!-- 9 -> 10 -->
+  <line x1="462" y1="385" x2="534" y2="385" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+
+  <rect x="538" y="358" width="204" height="54" rx="8" fill="#082f49" stroke="#22d3ee"/>
+  <text x="640" y="382" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#67e8f9">10. experiment_selection</text>
+  <text x="640" y="398" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#bae6fd">Z3 + Cost-Aware IG(e)</text>
+
+  <!-- 10 -> 5 (run probe) -->
+  <path d="M 742 385 L 1004 385 L 1004 190 L 926 190 L 926 172" fill="none" stroke="#22d3ee" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#lg-arr)"/>
+  <text x="1012" y="290" font-family="ui-monospace, monospace" font-size="9" fill="#67e8f9">run_probe</text>
+
+  <!-- 7 -> 11 -->
+  <path d="M 634 310 L 634 334 L 892 334 L 892 354" fill="none" stroke="#38bdf8" stroke-width="1.6" marker-end="url(#lg-arr)"/>
+  <text x="760" y="328" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">probe observation</text>
+
+  <rect x="802" y="358" width="188" height="54" rx="8" fill="#082f49" stroke="#38bdf8"/>
+  <text x="896" y="382" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">11. hypothesis_refinement</text>
+  <text x="896" y="398" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#bae6fd">Prune &amp; Update Weights</text>
+
+  <!-- 11 -> 10 (next experiment) & 11 -> 9 (regenerate) -->
+  <path d="M 802 400 L 746 400" fill="none" stroke="#38bdf8" stroke-width="1.5" marker-end="url(#lg-arr)"/>
+  <path d="M 896 412 L 896 426 L 346 426 L 346 414" fill="none" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#lg-amber)"/>
+  <text x="615" y="423" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#fcd34d">all falsified → regenerate</text>
+
+  <!-- Phase 3: Synthesis, Sandbox, Verification, Repair, Export -->
+  <rect x="28" y="454" width="1104" height="184" rx="10" fill="#0f172a" stroke="#1e293b"/>
+  <text x="44" y="476" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#34d399">PHASE 3 · SYNTHESIS, SANDBOX VERIFICATION, REPAIR &amp; EXPORT</text>
+
+  <!-- 10 -> 12 -->
+  <line x1="576" y1="412" x2="576" y2="472" stroke="#38bdf8" stroke-width="2"/>
+  <path d="M 576 472 L 116 472 L 116 490" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+  <text x="300" y="468" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">converged / budget → synthesize</text>
+
+  <rect x="44" y="494" width="150" height="52" rx="8" fill="#1e293b" stroke="#334155"/>
+  <text x="119" y="518" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#f1f5f9">12. code_synthesis</text>
+  <text x="119" y="534" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">FastAPI + DB + React</text>
+
+  <line x1="194" y1="520" x2="228" y2="520" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+
+  <rect x="232" y="494" width="166" height="52" rx="8" fill="#1e293b" stroke="#34d399"/>
+  <text x="315" y="518" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#6ee7b7">13. sandbox_execution</text>
+  <text x="315" y="534" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">AST Scan + Subprocess</text>
+
+  <line x1="398" y1="520" x2="438" y2="520" stroke="#38bdf8" stroke-width="2" marker-end="url(#lg-arr)"/>
+  <text x="418" y="512" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#6ee7b7">healthy</text>
+
+  <rect x="442" y="494" width="194" height="52" rx="8" fill="#1e293b" stroke="#f59e0b"/>
+  <text x="539" y="518" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="600" fill="#fcd34d">14. differential_verification</text>
+  <text x="539" y="534" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Original vs. Sandbox</text>
+
+  <!-- 14 -> 15 -> 16 -> 13 -->
+  <line x1="539" y1="546" x2="539" y2="572" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#lg-amber)"/>
+  <rect x="434" y="576" width="210" height="44" rx="8" fill="#2a1a05" stroke="#f59e0b"/>
+  <text x="539" y="596" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#fcd34d">15. counterexample_analysis</text>
+  <text x="539" y="611" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#fde68a">Record Evidence</text>
+
+  <line x1="434" y1="598" x2="384" y2="598" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#lg-amber)"/>
+
+  <rect x="246" y="576" width="134" height="44" rx="8" fill="#2a1a05" stroke="#f59e0b"/>
+  <text x="313" y="596" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#fcd34d">16. code_repair</text>
+  <text x="313" y="611" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#fde68a">Patch &amp; Rebuild</text>
+
+  <line x1="313" y1="576" x2="313" y2="550" stroke="#f59e0b" stroke-width="1.8" marker-end="url(#lg-amber)"/>
+
+  <!-- 14 -> 17 -> END -->
+  <line x1="636" y1="520" x2="734" y2="520" stroke="#34d399" stroke-width="2" marker-end="url(#lg-green)"/>
+  <text x="685" y="512" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#6ee7b7">pass / bounded</text>
+
+  <rect x="738" y="494" width="164" height="52" rx="8" fill="#064e3b" stroke="#34d399"/>
+  <text x="820" y="518" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#ffffff">17. artifact_export</text>
+  <text x="820" y="534" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#a7f3d0">.ZIP + IR + Reports</text>
+
+  <line x1="902" y1="520" x2="964" y2="520" stroke="#34d399" stroke-width="2" marker-end="url(#lg-green)"/>
+
+  <rect x="968" y="494" width="144" height="52" rx="26" fill="#065f46" stroke="#34d399" stroke-width="1.5"/>
+  <text x="1040" y="524" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#ffffff">END (COMPLETED)</text>
+</svg>

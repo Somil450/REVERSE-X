@@ -58,106 +58,17 @@ REVERSE-X is structured as a **Clean Modular Monolith** with strict dependency i
 
 <img src="docs/assets/architecture-overview.svg" alt="REVERSE-X Clean Modular Monolith Architecture" width="100%" />
 
-### Component Flow (Mermaid)
+### Component Flow
 
-```mermaid
-flowchart TB
-    User["User / Researcher"] --> Dashboard["Dashboard UI (React 18 + TS + React Flow + Monaco + Recharts)"]
-    Dashboard <-->|"REST + WebSocket"| API["FastAPI Control Plane (apps/api)"]
-    API --> Policy["Security Policy Engine (Allowlist + SSRF + Redaction)"]
-    API --> Service["AnalysisExecutionService & LangGraph 17-Node Engine"]
+<img src="docs/assets/component-flow.svg" alt="REVERSE-X End-to-End Component & Data Flow Diagram" width="100%" />
 
-    Service -->|"Policy Checked"| Browser["Playwright + CDP Worker"]
-    Browser --> Discovery["Discovery Engine (BFS / DFS / Priority)"]
-    Browser --> Interactor["Interaction Engine (Forms / Switches / Sliders)"]
-    Browser --> Network["Network & API Intelligence (OpenAPI 3.1)"]
-
-    Discovery --> Evidence["Immutable Evidence Store (SHA-256)"]
-    Interactor --> Evidence
-    Network --> Evidence
-
-    Evidence --> Behavior["Behavioral Inference (AALpy RPNI + EFSM)"]
-    Evidence --> SCARE["SCARE Engine (Executable Hypotheses + Z3 + IG)"]
-    Behavior <--> SCARE
-    SCARE --> BIR["Behavioral IR (observed / inferred / unresolved)"]
-
-    BIR --> Synth["Reconstruction (FastAPI + SQLAlchemy + React/TS)"]
-    Synth --> AST["AST Static Safety Scanner"]
-    AST --> Sandbox["Isolated Sandbox Runner (Scrubbed Env)"]
-    Sandbox --> Verifier["Differential Verifier & Bounded Repair"]
-    Browser <-->|"Original Traces"| Verifier
-    Verifier -->|"Counterexamples"| Repair["Patch Behavioral IR & Regenerate"]
-    Repair --> Sandbox
-    BIR --> Exporter["Artifact Export Service (.zip + Reports)"]
-    Exporter --> User
-```
+*Mermaid source: [docs/diagrams/component_diagram.md](docs/diagrams/component_diagram.md) · [docs/diagrams/sequence_diagrams.md](docs/diagrams/sequence_diagrams.md)*
 
 ### Database Schema (ER Diagram)
 
-```mermaid
-erDiagram
-    PROJECTS ||--o{ ANALYSIS_JOBS : owns
-    PROJECTS ||--o{ SCOPE_POLICIES : enforces
-    ANALYSIS_JOBS ||--o{ JOB_EVENTS : logs
-    ANALYSIS_JOBS ||--o{ CHECKPOINTS : saves
+<img src="docs/assets/database-er.svg" alt="REVERSE-X Database Entity-Relationship Diagram" width="100%" />
 
-    PROJECTS {
-        string id PK
-        string name
-        string target_url
-        string description
-        datetime created_at
-        datetime updated_at
-    }
-
-    SCOPE_POLICIES {
-        string id PK
-        string project_id FK
-        json allowed_domains
-        json allowed_methods
-        json blocked_path_patterns
-        boolean allow_local_benchmark
-        boolean require_approval_for_destructive
-        int max_pages
-        int max_actions
-        int max_experiments
-        int max_llm_tokens
-        int max_repair_iterations
-    }
-
-    ANALYSIS_JOBS {
-        string id PK
-        string project_id FK
-        string status
-        string current_node
-        int actions_executed
-        int experiments_executed
-        int llm_tokens_used
-        string error_message
-        string paused_from_status
-        datetime created_at
-        datetime updated_at
-    }
-
-    JOB_EVENTS {
-        string id PK
-        string job_id FK
-        string from_status
-        string to_status
-        string event_type
-        json payload
-        datetime created_at
-    }
-
-    CHECKPOINTS {
-        string id PK
-        string job_id FK
-        string node_name
-        int step_index
-        json state_snapshot
-        datetime created_at
-    }
-```
+*Mermaid source: [docs/diagrams/database_er_diagram.md](docs/diagrams/database_er_diagram.md)*
 
 ---
 
@@ -181,84 +92,15 @@ $$\text{Score}(e) = \frac{\text{IG}(e) + \lambda S(e)}{1 + \alpha C(e) + \beta T
 
 ### 17-Node Orchestration Graph ([core/orchestration/graph.py](core/orchestration/graph.py))
 
-```mermaid
-flowchart TD
-    N1["1. scope_validation"] -->|"valid"| N2["2. application_discovery"]
-    N1 -->|"invalid"| END_FAIL["END (FAILED / CANCELLED)"]
-    N2 --> N3["3. semantic_analysis"]
-    N3 --> N4["4. action_planning"]
-    N4 --> N5["5. policy_validation"]
-    N5 -->|"approved"| N6["6. browser_execution"]
-    N5 -->|"consequential"| PAUSE["END (NEEDS_REVIEW)"]
-    N5 -->|"no pending action"| N8["8. behavioral_model_construction"]
-    N6 --> N7["7. evidence_collection"]
-    N7 -->|"more planned actions"| N4
-    N7 -->|"exploration done"| N8
-    N7 -->|"probe result"| N11["11. hypothesis_refinement"]
-    N8 --> N9["9. hypothesis_generation"]
-    N9 --> N10["10. experiment_selection"]
-    N10 -->|"probe selected"| N5
-    N10 -->|"converged / budget"| N12["12. code_synthesis"]
-    N11 -->|"all falsified"| N9
-    N11 -->|"more probes"| N10
-    N11 -->|"done"| N12
-    N12 --> N13["13. sandbox_execution"]
-    N13 -->|"healthy"| N14["14. differential_verification"]
-    N13 -->|"build failed"| N16["16. code_repair"]
-    N14 -->|"counterexamples"| N15["15. counterexample_analysis"]
-    N15 --> N16
-    N16 --> N13
-    N14 -->|"pass / budget"| N17["17. artifact_export"]
-    N17 --> END_OK["END (COMPLETED)"]
-```
+<img src="docs/assets/langgraph-workflow.svg" alt="REVERSE-X 17-Node LangGraph Workflow Diagram" width="100%" />
+
+*Mermaid source: [docs/diagrams/langgraph_workflow_diagram.md](docs/diagrams/langgraph_workflow_diagram.md)*
 
 ### Persistent Analysis Job State Machine ([core/orchestration/state_machine.py](core/orchestration/state_machine.py))
 
-```mermaid
-stateDiagram-v2
-    [*] --> CREATED
-    CREATED --> VALIDATING
-    CREATED --> CANCELLED
-    VALIDATING --> EXPLORING
-    VALIDATING --> NEEDS_REVIEW
-    VALIDATING --> FAILED
-    VALIDATING --> CANCELLED
-    EXPLORING --> LEARNING
-    EXPLORING --> PAUSED
-    EXPLORING --> NEEDS_REVIEW
-    EXPLORING --> FAILED
-    EXPLORING --> CANCELLED
-    LEARNING --> RECONSTRUCTING
-    LEARNING --> EXPLORING
-    LEARNING --> PAUSED
-    LEARNING --> NEEDS_REVIEW
-    LEARNING --> FAILED
-    LEARNING --> CANCELLED
-    RECONSTRUCTING --> VERIFYING
-    RECONSTRUCTING --> PAUSED
-    RECONSTRUCTING --> NEEDS_REVIEW
-    RECONSTRUCTING --> FAILED
-    RECONSTRUCTING --> CANCELLED
-    VERIFYING --> COMPLETED
-    VERIFYING --> LEARNING
-    VERIFYING --> RECONSTRUCTING
-    VERIFYING --> PAUSED
-    VERIFYING --> NEEDS_REVIEW
-    VERIFYING --> FAILED
-    VERIFYING --> CANCELLED
-    PAUSED --> VALIDATING
-    PAUSED --> EXPLORING
-    PAUSED --> LEARNING
-    PAUSED --> RECONSTRUCTING
-    PAUSED --> VERIFYING
-    PAUSED --> CANCELLED
-    NEEDS_REVIEW --> EXPLORING
-    NEEDS_REVIEW --> LEARNING
-    NEEDS_REVIEW --> RECONSTRUCTING
-    NEEDS_REVIEW --> VERIFYING
-    NEEDS_REVIEW --> COMPLETED
-    NEEDS_REVIEW --> CANCELLED
-```
+<img src="docs/assets/job-lifecycle.svg" alt="REVERSE-X Persistent Analysis Job Lifecycle State Machine" width="100%" />
+
+*Mermaid source: [docs/diagrams/job_lifecycle_diagram.md](docs/diagrams/job_lifecycle_diagram.md)*
 
 ---
 

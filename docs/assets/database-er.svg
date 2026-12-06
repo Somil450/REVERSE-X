@@ -1,0 +1,99 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 560" width="1120" height="560" role="img" aria-label="REVERSE-X Database ER Diagram">
+  <defs>
+    <marker id="er-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="560" rx="14" fill="#020617"/>
+  <text x="32" y="38" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f8fafc">Database Entity-Relationship Diagram (SQLAlchemy + Alembic)</text>
+  <text x="32" y="58" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#94a3b8">Schema defined in adapters/database/models.py and migration 20261206_0001_initial_foundation.py</text>
+
+  <!-- PROJECTS table -->
+  <rect x="44" y="92" width="276" height="170" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+  <rect x="44" y="92" width="276" height="34" rx="10" fill="#083344"/>
+  <text x="182" y="114" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#67e8f9">PROJECTS</text>
+  <g font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">
+    <text x="60" y="146"><tspan fill="#fbbf24">PK</tspan>  id : String(64)</text>
+    <text x="60" y="168">    name : String(120)</text>
+    <text x="60" y="190">    target_url : String(2048)</text>
+    <text x="60" y="212">    description : Text</text>
+    <text x="60" y="234">    created_at : DateTime</text>
+    <text x="60" y="252">    updated_at : DateTime</text>
+  </g>
+
+  <!-- SCOPE_POLICIES table (below PROJECTS, 1:1) -->
+  <rect x="44" y="310" width="276" height="222" rx="10" fill="#0f172a" stroke="#22d3ee" stroke-width="1.5"/>
+  <rect x="44" y="310" width="276" height="34" rx="10" fill="#083344"/>
+  <text x="182" y="332" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#67e8f9">SCOPE_POLICIES</text>
+  <g font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">
+    <text x="60" y="362"><tspan fill="#fbbf24">PK</tspan>  id : String(64)</text>
+    <text x="60" y="382"><tspan fill="#34d399">FK</tspan>  project_id : String(64) (UQ)</text>
+    <text x="60" y="402">    allowed_domains : JSON</text>
+    <text x="60" y="422">    allowed_methods : JSON</text>
+    <text x="60" y="442">    blocked_path_patterns : JSON</text>
+    <text x="60" y="462">    allow_local_benchmark : Bool</text>
+    <text x="60" y="482">    require_approval_for_destructive</text>
+    <text x="60" y="502">    max_pages / max_actions : Int</text>
+    <text x="60" y="520">    max_experiments / tokens / repair</text>
+  </g>
+
+  <!-- 1:1 edge PROJECTS -> SCOPE_POLICIES -->
+  <line x1="182" y1="262" x2="182" y2="306" stroke="#38bdf8" stroke-width="2" marker-end="url(#er-arr)"/>
+  <text x="192" y="288" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">1 : 1 enforces</text>
+
+  <!-- ANALYSIS_JOBS table -->
+  <rect x="424" y="92" width="296" height="240" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+  <rect x="424" y="92" width="296" height="34" rx="10" fill="#083344"/>
+  <text x="572" y="114" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#67e8f9">ANALYSIS_JOBS</text>
+  <g font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">
+    <text x="440" y="146"><tspan fill="#fbbf24">PK</tspan>  id : String(64)</text>
+    <text x="440" y="166"><tspan fill="#34d399">FK</tspan>  project_id : String(64)</text>
+    <text x="440" y="186">    status : String(32)</text>
+    <text x="440" y="206">    current_node : String(64)</text>
+    <text x="440" y="226">    actions_executed : Integer</text>
+    <text x="440" y="246">    experiments_executed : Integer</text>
+    <text x="440" y="266">    llm_tokens_used : Integer</text>
+    <text x="440" y="286">    error_message : Text</text>
+    <text x="440" y="306">    paused_from_status : String(32)</text>
+    <text x="440" y="324">    created_at / updated_at : DateTime</text>
+  </g>
+
+  <!-- 1:N edge PROJECTS -> ANALYSIS_JOBS -->
+  <line x1="320" y1="172" x2="420" y2="172" stroke="#38bdf8" stroke-width="2" marker-end="url(#er-arr)"/>
+  <text x="370" y="162" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">1 : N owns</text>
+
+  <!-- JOB_EVENTS table -->
+  <rect x="812" y="92" width="268" height="190" rx="10" fill="#0f172a" stroke="#818cf8" stroke-width="1.5"/>
+  <rect x="812" y="92" width="268" height="34" rx="10" fill="#1e1b4b"/>
+  <text x="946" y="114" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#c7d2fe">JOB_EVENTS</text>
+  <g font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">
+    <text x="828" y="146"><tspan fill="#fbbf24">PK</tspan>  id : String(64)</text>
+    <text x="828" y="168"><tspan fill="#34d399">FK</tspan>  job_id : String(64)</text>
+    <text x="828" y="190">    from_status : String(32)</text>
+    <text x="828" y="212">    to_status : String(32)</text>
+    <text x="828" y="234">    event_type : String(64)</text>
+    <text x="828" y="254">    payload : JSON</text>
+    <text x="828" y="272">    created_at : DateTime</text>
+  </g>
+
+  <!-- CHECKPOINTS table -->
+  <rect x="812" y="324" width="268" height="176" rx="10" fill="#0f172a" stroke="#34d399" stroke-width="1.5"/>
+  <rect x="812" y="324" width="268" height="34" rx="10" fill="#064e3b"/>
+  <text x="946" y="346" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#a7f3d0">CHECKPOINTS</text>
+  <g font-family="ui-monospace, monospace" font-size="11" fill="#cbd5e1">
+    <text x="828" y="378"><tspan fill="#fbbf24">PK</tspan>  id : String(64)</text>
+    <text x="828" y="400"><tspan fill="#34d399">FK</tspan>  job_id : String(64)</text>
+    <text x="828" y="422">    node_name : String(64)</text>
+    <text x="828" y="444">    step_index : Integer</text>
+    <text x="828" y="466">    state_snapshot : JSON</text>
+    <text x="828" y="488">    created_at : DateTime</text>
+  </g>
+
+  <!-- 1:N edges ANALYSIS_JOBS -> JOB_EVENTS & CHECKPOINTS -->
+  <line x1="720" y1="186" x2="808" y2="186" stroke="#38bdf8" stroke-width="2" marker-end="url(#er-arr)"/>
+  <text x="764" y="176" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">1 : N</text>
+
+  <path d="M 572 332 L 572 412 L 808 412" fill="none" stroke="#38bdf8" stroke-width="2" marker-end="url(#er-arr)"/>
+  <text x="690" y="402" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">1 : N saves checkpoints</text>
+</svg>

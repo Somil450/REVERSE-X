@@ -1,0 +1,105 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1120 500" width="1120" height="500" role="img" aria-label="Persistent Analysis Job State Machine">
+  <defs>
+    <marker id="sm-arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="sm-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="sm-red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#fb7185"/>
+    </marker>
+    <marker id="sm-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect width="1120" height="500" rx="14" fill="#020617"/>
+  <text x="32" y="38" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f8fafc">Persistent Analysis Job Lifecycle State Machine</text>
+  <text x="32" y="58" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#94a3b8">Enforced by JobStateMachine (core/orchestration/state_machine.py) with immutable JobEvent audit logs</text>
+
+  <!-- Main happy path row -->
+  <circle cx="52" cy="140" r="10" fill="#22d3ee"/>
+  <line x1="62" y1="140" x2="86" y2="140" stroke="#38bdf8" stroke-width="2" marker-end="url(#sm-arr)"/>
+
+  <rect x="90" y="114" width="114" height="52" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="147" y="144" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#f8fafc">CREATED</text>
+
+  <line x1="204" y1="140" x2="234" y2="140" stroke="#38bdf8" stroke-width="2" marker-end="url(#sm-arr)"/>
+
+  <rect x="238" y="114" width="122" height="52" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="299" y="144" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#f8fafc">VALIDATING</text>
+
+  <line x1="360" y1="140" x2="390" y2="140" stroke="#38bdf8" stroke-width="2" marker-end="url(#sm-arr)"/>
+
+  <rect x="394" y="114" width="120" height="52" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="454" y="144" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#f8fafc">EXPLORING</text>
+
+  <line x1="514" y1="140" x2="544" y2="140" stroke="#38bdf8" stroke-width="2" marker-end="url(#sm-arr)"/>
+
+  <rect x="548" y="114" width="114" height="52" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="605" y="144" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#f8fafc">LEARNING</text>
+
+  <line x1="662" y1="140" x2="692" y2="140" stroke="#38bdf8" stroke-width="2" marker-end="url(#sm-arr)"/>
+
+  <rect x="696" y="114" width="144" height="52" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="768" y="144" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#f8fafc">RECONSTRUCTING</text>
+
+  <line x1="840" y1="140" x2="870" y2="140" stroke="#38bdf8" stroke-width="2" marker-end="url(#sm-arr)"/>
+
+  <rect x="874" y="114" width="114" height="52" rx="10" fill="#0f172a" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="931" y="144" text-anchor="middle" font-family="ui-monospace, monospace" font-size="12" font-weight="700" fill="#f8fafc">VERIFYING</text>
+
+  <line x1="988" y1="140" x2="1018" y2="140" stroke="#34d399" stroke-width="2" marker-end="url(#sm-green)"/>
+
+  <!-- Terminal COMPLETED -->
+  <rect x="1022" y="114" width="84" height="52" rx="26" fill="#064e3b" stroke="#34d399" stroke-width="1.8"/>
+  <text x="1064" y="144" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="700" fill="#ffffff">COMPLETED</text>
+
+  <!-- Repair / re-explore backward loops -->
+  <path d="M 605 114 L 605 88 L 454 88 L 454 110" fill="none" stroke="#7dd3fc" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#sm-arr)"/>
+  <text x="530" y="82" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">missing_surface</text>
+
+  <path d="M 931 114 L 931 88 L 768 88 L 768 110" fill="none" stroke="#7dd3fc" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#sm-arr)"/>
+  <text x="850" y="82" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">repair_code / counterexample</text>
+
+  <!-- Suspension states row: PAUSED & NEEDS_REVIEW -->
+  <rect x="360" y="250" width="220" height="58" rx="10" fill="#1e1b4b" stroke="#818cf8" stroke-width="1.5"/>
+  <text x="470" y="276" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#c7d2fe">PAUSED</text>
+  <text x="470" y="294" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#a5b4fc">Resumes to paused_from_status</text>
+
+  <rect x="650" y="250" width="240" height="58" rx="10" fill="#451a03" stroke="#f59e0b" stroke-width="1.5"/>
+  <text x="770" y="276" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#fcd34d">NEEDS_REVIEW</text>
+  <text x="770" y="294" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#fde68a">Human Approval / Consequential Gate</text>
+
+  <!-- Active -> PAUSED / NEEDS_REVIEW connections -->
+  <line x1="454" y1="166" x2="454" y2="246" stroke="#818cf8" stroke-width="1.5" marker-end="url(#sm-arr)"/>
+  <line x1="605" y1="166" x2="505" y2="246" stroke="#818cf8" stroke-width="1.5" marker-end="url(#sm-arr)"/>
+  <line x1="768" y1="166" x2="545" y2="246" stroke="#818cf8" stroke-width="1.5" marker-end="url(#sm-arr)"/>
+
+  <line x1="299" y1="166" x2="676" y2="246" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#sm-amber)"/>
+  <line x1="605" y1="166" x2="732" y2="246" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#sm-amber)"/>
+  <line x1="931" y1="166" x2="824" y2="246" stroke="#f59e0b" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#sm-amber)"/>
+
+  <!-- NEEDS_REVIEW -> COMPLETED -->
+  <path d="M 890 279 L 1064 279 L 1064 170" fill="none" stroke="#34d399" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#sm-green)"/>
+  <text x="980" y="272" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#6ee7b7">accept_partial</text>
+
+  <!-- Terminal Error/Cancel row -->
+  <rect x="230" y="388" width="220" height="58" rx="29" fill="#2a1215" stroke="#fb7185" stroke-width="1.5"/>
+  <text x="340" y="415" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#fecdd3">FAILED</text>
+  <text x="340" y="432" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#fda4af">Policy Rejected / Fatal Error</text>
+
+  <rect x="650" y="388" width="240" height="58" rx="29" fill="#1e293b" stroke="#94a3b8" stroke-width="1.5"/>
+  <text x="770" y="415" text-anchor="middle" font-family="ui-monospace, monospace" font-size="13" font-weight="700" fill="#f1f5f9">CANCELLED</text>
+  <text x="770" y="432" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">User / Emergency Cancellation</text>
+
+  <!-- Connections to FAILED and CANCELLED -->
+  <line x1="299" y1="166" x2="326" y2="384" stroke="#fb7185" stroke-width="1.4" marker-end="url(#sm-red)"/>
+  <line x1="454" y1="166" x2="364" y2="384" stroke="#fb7185" stroke-width="1.4" marker-end="url(#sm-red)"/>
+
+  <line x1="470" y1="308" x2="674" y2="384" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#sm-arr)"/>
+  <line x1="770" y1="308" x2="770" y2="384" stroke="#94a3b8" stroke-width="1.4" marker-end="url(#sm-arr)"/>
+  <path d="M 147 166 L 147 468 L 770 468 L 770 450" fill="none" stroke="#94a3b8" stroke-width="1.3" stroke-dasharray="4,3" marker-end="url(#sm-arr)"/>
+  <text x="470" y="460" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">cancel allowed from any non-terminal state</text>
+</svg>

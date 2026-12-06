@@ -1,0 +1,137 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1160 660" width="1160" height="660" role="img" aria-label="REVERSE-X End-to-End Component Flow Diagram">
+  <defs>
+    <marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#38bdf8"/>
+    </marker>
+    <marker id="arr-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#f59e0b"/>
+    </marker>
+    <marker id="arr-green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 1 L 10 5 L 0 9 z" fill="#34d399"/>
+    </marker>
+  </defs>
+
+  <rect width="1160" height="660" rx="14" fill="#020617"/>
+  <text x="32" y="38" font-family="ui-sans-serif, system-ui, sans-serif" font-size="20" font-weight="700" fill="#f8fafc">End-to-End Component &amp; Data Flow</text>
+  <text x="32" y="58" font-family="ui-sans-serif, system-ui, sans-serif" font-size="12" fill="#94a3b8">Authorized observation, SCARE active hypothesis refinement, isolated full-stack synthesis, and differential counterexample repair</text>
+
+  <!-- Row 1: User -> Dashboard -> FastAPI -> Policy -> Target -->
+  <rect x="32" y="88" width="150" height="64" rx="10" fill="#0f172a" stroke="#475569"/>
+  <text x="107" y="116" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">User / Researcher</text>
+  <text x="107" y="135" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Target URL + Scope</text>
+
+  <line x1="182" y1="120" x2="220" y2="120" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="224" y="88" width="210" height="64" rx="10" fill="#0f172a" stroke="#38bdf8"/>
+  <text x="329" y="114" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">6-Workspace Dashboard</text>
+  <text x="329" y="133" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">React Flow · Monaco · Recharts</text>
+
+  <line x1="434" y1="120" x2="478" y2="120" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+  <text x="456" y="110" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">REST/WS</text>
+
+  <rect x="482" y="88" width="214" height="64" rx="10" fill="#0f172a" stroke="#38bdf8"/>
+  <text x="589" y="114" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">FastAPI Control Plane</text>
+  <text x="589" y="133" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#7dd3fc">Jobs · Checkpoints · WS Hub</text>
+
+  <line x1="696" y1="120" x2="736" y2="120" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="740" y="88" width="194" height="64" rx="10" fill="#172554" stroke="#22d3ee" stroke-width="1.5"/>
+  <text x="837" y="114" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#67e8f9">Security Policy Engine</text>
+  <text x="837" y="133" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#bae6fd">Allowlist · SSRF · Redaction</text>
+
+  <line x1="934" y1="120" x2="972" y2="120" stroke="#f59e0b" stroke-width="2" marker-end="url(#arr-amber)"/>
+
+  <rect x="976" y="88" width="152" height="64" rx="10" fill="#2a1215" stroke="#fb7185"/>
+  <text x="1052" y="114" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#fecdd3">Untrusted Target</text>
+  <text x="1052" y="133" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#fda4af">Controlled App / API</text>
+
+  <!-- Vertical flow from FastAPI & Policy down to Orchestration / Browser -->
+  <line x1="589" y1="152" x2="589" y2="202" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="837" y1="152" x2="837" y2="202" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+  <line x1="1052" y1="152" x2="1052" y2="236" stroke="#f59e0b" stroke-width="2" stroke-dasharray="5,4"/>
+  <line x1="1052" y1="236" x2="964" y2="236" stroke="#f59e0b" stroke-width="2" marker-end="url(#arr-amber)"/>
+
+  <!-- Row 2: LangGraph + Browser Observation -->
+  <rect x="32" y="206" width="276" height="96" rx="10" fill="#0f172a" stroke="#6366f1"/>
+  <text x="170" y="232" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#c7d2fe">LangGraph 17-Node Orchestrator</text>
+  <text x="170" y="252" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Typed ReverseXGraphState</text>
+  <text x="170" y="269" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Checkpoints · Budgets · NEEDS_REVIEW</text>
+  <text x="170" y="286" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#818cf8">core/orchestration/graph.py</text>
+
+  <line x1="482" y1="254" x2="312" y2="254" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="482" y="206" width="478" height="96" rx="10" fill="#0f172a" stroke="#334155"/>
+  <text x="721" y="230" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">Browser Observation &amp; Correlation (Playwright + CDP)</text>
+  <rect x="498" y="244" width="142" height="44" rx="6" fill="#1e293b" stroke="#475569"/>
+  <text x="569" y="264" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">Discovery</text>
+  <text x="569" y="279" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">BFS/DFS/PQ · Hash</text>
+
+  <rect x="650" y="244" width="142" height="44" rx="6" fill="#1e293b" stroke="#475569"/>
+  <text x="721" y="264" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">Interaction</text>
+  <text x="721" y="279" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">Forms · Switches</text>
+
+  <rect x="802" y="244" width="144" height="44" rx="6" fill="#1e293b" stroke="#475569"/>
+  <text x="874" y="264" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="11" font-weight="600" fill="#e2e8f0">Network &amp; OpenAPI</text>
+  <text x="874" y="279" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#94a3b8">REST · GQL · WS</text>
+
+  <!-- Row 3: Evidence Store -> SCARE + Behavioral IR -->
+  <line x1="721" y1="302" x2="721" y2="348" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="572" y="352" width="298" height="76" rx="10" fill="#0f172a" stroke="#22d3ee"/>
+  <text x="721" y="378" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#67e8f9">Immutable Evidence Store (SHA-256)</text>
+  <text x="721" y="397" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#cbd5e1">States · Actions · Network · Outcomes</text>
+  <text x="721" y="414" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Auto-Redacted &amp; Content-Hashed</text>
+
+  <line x1="572" y1="390" x2="484" y2="390" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="32" y="348" width="448" height="84" rx="10" fill="#082f49" stroke="#38bdf8" stroke-width="1.5"/>
+  <text x="256" y="374" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="14" font-weight="700" fill="#ffffff">SCARE Engine &amp; Behavioral Inference</text>
+  <text x="256" y="395" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#bae6fd">AALpy RPNI + EFSM · Executable Hypotheses · Z3 Distinguisher</text>
+  <text x="256" y="414" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#67e8f9">Cost-Aware Expected Information Gain IG(e) → Behavioral IR</text>
+
+  <!-- Probes loop back to Policy -->
+  <path d="M 870 390 L 1052 390 L 1052 340 L 964 340" fill="none" stroke="#38bdf8" stroke-width="1.5" stroke-dasharray="4,3"/>
+  <text x="1062" y="370" font-family="ui-monospace, monospace" font-size="9" fill="#7dd3fc">Probes</text>
+
+  <!-- Row 4: Behavioral IR -> Synthesis -> AST Scan -> Sandbox -> Differential Verifier -> Repair / Export -->
+  <line x1="256" y1="432" x2="256" y2="478" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="32" y="482" width="236" height="86" rx="10" fill="#0f172a" stroke="#334155"/>
+  <text x="150" y="508" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#f1f5f9">Full-Stack Synthesis</text>
+  <text x="150" y="527" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">FastAPI + SQLAlchemy + DDL</text>
+  <text x="150" y="544" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">React + TypeScript + Vite</text>
+  <text x="150" y="559" text-anchor="middle" font-family="ui-monospace, monospace" font-size="9" fill="#fbbf24">501 Stubs for IRUnknowns</text>
+
+  <line x1="268" y1="525" x2="306" y2="525" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="310" y="482" width="166" height="86" rx="10" fill="#0f172a" stroke="#22d3ee"/>
+  <text x="393" y="510" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#67e8f9">AST Code Scanner</text>
+  <text x="393" y="530" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#cbd5e1">Blocks eval/exec/</text>
+  <text x="393" y="545" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#cbd5e1">subprocess/ctypes</text>
+
+  <line x1="476" y1="525" x2="514" y2="525" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="518" y="482" width="214" height="86" rx="10" fill="#0f172a" stroke="#34d399"/>
+  <text x="625" y="510" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#6ee7b7">Isolated Sandbox Runner</text>
+  <text x="625" y="529" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#cbd5e1">Scrubbed Host Env</text>
+  <text x="625" y="546" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Isolated SQLite + Logs</text>
+
+  <line x1="732" y1="525" x2="770" y2="525" stroke="#38bdf8" stroke-width="2" marker-end="url(#arr)"/>
+
+  <rect x="774" y="482" width="186" height="86" rx="10" fill="#0f172a" stroke="#f59e0b"/>
+  <text x="867" y="510" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="12" font-weight="700" fill="#fcd34d">Differential Verifier</text>
+  <text x="867" y="529" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#cbd5e1">Original vs. Sandbox</text>
+  <text x="867" y="546" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#94a3b8">Dynamic Normalizer</text>
+
+  <!-- Repair loop arrow -->
+  <path d="M 867 568 L 867 608 L 150 608 L 150 572" fill="none" stroke="#f59e0b" stroke-width="2" marker-end="url(#arr-amber)"/>
+  <rect x="424" y="594" width="234" height="26" rx="6" fill="#1e293b" stroke="#f59e0b"/>
+  <text x="541" y="611" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" font-weight="600" fill="#fcd34d">Bounded Counterexample Repair Loop</text>
+
+  <!-- Export -->
+  <line x1="960" y1="525" x2="996" y2="525" stroke="#34d399" stroke-width="2" marker-end="url(#arr-green)"/>
+  <rect x="1000" y="482" width="128" height="86" rx="10" fill="#064e3b" stroke="#34d399" stroke-width="1.5"/>
+  <text x="1064" y="512" text-anchor="middle" font-family="ui-sans-serif, sans-serif" font-size="13" font-weight="700" fill="#ffffff">Export .ZIP</text>
+  <text x="1064" y="531" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#a7f3d0">Code + Tests</text>
+  <text x="1064" y="548" text-anchor="middle" font-family="ui-monospace, monospace" font-size="10" fill="#a7f3d0">IR + Evidence</text>
+</svg>
