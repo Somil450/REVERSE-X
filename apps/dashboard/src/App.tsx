@@ -12,6 +12,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Trash2,
   XCircle,
 } from "lucide-react";
 import CodeExplorer from "./components/CodeExplorer";
@@ -197,9 +198,32 @@ export default function App() {
   }
 
   async function handleJobControl(jobId: string, action: "pause" | "cancel" | "run") {
-    await fetch(`${API_BASE}/api/v1/jobs/${jobId}/${action}`, { method: "POST" });
+    setError(null);
+    const res = await fetch(`${API_BASE}/api/v1/jobs/${jobId}/${action}`, { method: "POST" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setError(data.message ?? data.detail ?? `Cannot ${action} job from current status`);
+      return;
+    }
     await loadCore();
     await loadWorkspace(jobId);
+  }
+
+  async function handleDeleteProject(projectId: string) {
+    setError(null);
+    const res = await fetch(`${API_BASE}/api/v1/projects/${projectId}`, { method: "DELETE" });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setError(data.message ?? data.detail ?? "Failed to delete project");
+      return;
+    }
+    if (workspace?.job && jobs.find((j) => j.id === workspace.job.id && j.project_id === projectId)) {
+      setSelectedJobId(null);
+      setWorkspace(null);
+      setSelectedFile(null);
+      setFileContent("");
+    }
+    await loadCore();
   }
 
   const tabs: Array<{ id: WorkspaceTab; label: string; icon: React.ReactNode }> = [
@@ -356,14 +380,23 @@ export default function App() {
                         <div className="text-sm font-medium">{p.name}</div>
                         <div className="font-mono text-xs text-slate-400">{p.target_url}</div>
                       </div>
-                      <button
-                        onClick={() => void handleCreateAndRunJob(p.id)}
-                        disabled={launchingProjectId === p.id}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-50"
-                      >
-                        <Play className="h-3.5 w-3.5" />
-                        {launchingProjectId === p.id ? "Starting..." : "Run Analysis"}
-                      </button>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => void handleCreateAndRunJob(p.id)}
+                          disabled={launchingProjectId === p.id}
+                          className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-50"
+                        >
+                          <Play className="h-3.5 w-3.5" />
+                          {launchingProjectId === p.id ? "Starting..." : "Run Analysis"}
+                        </button>
+                        <button
+                          onClick={() => void handleDeleteProject(p.id)}
+                          title="Delete project and its jobs"
+                          className="rounded-md border border-slate-800 p-1.5 text-slate-400 hover:border-rose-500/40 hover:bg-rose-950/30 hover:text-rose-300"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </div>
                   ))}
                   {projects.length === 0 && (
@@ -410,26 +443,36 @@ export default function App() {
                             <Play className="h-3.5 w-3.5" />
                           </button>
                         )}
-                        <button
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            void handleJobControl(j.id, "pause");
-                          }}
-                          title="Pause"
-                          className="rounded p-1 text-slate-400 hover:bg-slate-800"
-                        >
-                          <Pause className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            void handleJobControl(j.id, "cancel");
-                          }}
-                          title="Cancel"
-                          className="rounded p-1 text-rose-400 hover:bg-slate-800"
-                        >
-                          <XCircle className="h-3.5 w-3.5" />
-                        </button>
+                        {["VALIDATING", "EXPLORING", "LEARNING", "RECONSTRUCTING", "VERIFYING"].includes(
+                          j.status
+                        ) && (
+                          <button
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              void handleJobControl(j.id, "pause");
+                            }}
+                            title="Pause"
+                            className="rounded p-1 text-slate-400 hover:bg-slate-800"
+                          >
+                            <Pause className="h-3.5 w-3.5" />
+                          </button>
+                        )}
+                        {![
+                          "COMPLETED",
+                          "FAILED",
+                          "CANCELLED",
+                        ].includes(j.status) && (
+                          <button
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              void handleJobControl(j.id, "cancel");
+                            }}
+                            title="Cancel active job"
+                            className="rounded p-1 text-rose-400 hover:bg-slate-800"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                       </div>
                     </div>
                   ))}
