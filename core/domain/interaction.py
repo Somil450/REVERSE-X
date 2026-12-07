@@ -33,6 +33,7 @@ class ActionCommand(BaseModel):
     label: str = ""
     input_value: str | float | bool | None = None
     form_fields: list[dict[str, Any]] = Field(default_factory=list)
+    page_url: str | None = None
 
 
 class StateSummary(BaseModel):

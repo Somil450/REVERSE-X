@@ -31,6 +31,19 @@ def _normalize_url(url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}{path}{query}"
 
 
+def _is_same_site(start_url: str, candidate_url: str) -> bool:
+    """Keep arbitrary-URL crawls focused on the target host or shared registrable domain."""
+    h1 = (urlparse(start_url).hostname or "").lower()
+    h2 = (urlparse(candidate_url).hostname or "").lower()
+    if not h1 or not h2:
+        return False
+    if h1 == h2:
+        return True
+    p1 = h1.split(".")
+    p2 = h2.split(".")
+    return len(p1) >= 2 and len(p2) >= 2 and p1[-2:] == p2[-2:]
+
+
 def _control_priority(control: DiscoveredControl) -> int:
     """Lower value = higher exploration priority."""
     order = {
@@ -135,13 +148,18 @@ class DiscoveryEngine:
                 if existing is None or tech.score > existing.score:
                     tech_map[tech.name] = tech
 
-            # Enqueue discovered links
+            # Enqueue discovered links within site/domain scope
             for ctrl in snapshot.controls:
                 if ctrl.kind == ControlKind.LINK and ctrl.href:
                     resolved = _normalize_url(urljoin(snapshot.url, ctrl.href.split("#")[0]))
                     try:
                         self._policy.validate_url(resolved)
-                        push_url(depth + 1, resolved, priority=1)
+                        if self._policy.policy.allowed_domains or _is_same_site(
+                            norm_start, resolved
+                        ):
+                            push_url(depth + 1, resolved, priority=1)
+                        elif resolved not in skipped_out_of_scope:
+                            skipped_out_of_scope.append(resolved)
                     except PolicyViolationError:
                         if resolved not in skipped_out_of_scope:
                             skipped_out_of_scope.append(resolved)
@@ -211,11 +229,16 @@ class DiscoveryEngine:
                             trigger=edge.trigger_label,
                         )
 
-                        # If clicking navigated to a new URL within policy, enqueue it
+                        # If clicking navigated to a new URL within policy/site, enqueue it
                         norm_after = _normalize_url(after.url)
                         try:
                             self._policy.validate_url(norm_after)
-                            push_url(depth + 1, norm_after, priority=2)
+                            if self._policy.policy.allowed_domains or _is_same_site(
+                                norm_start, norm_after
+                            ):
+                                push_url(depth + 1, norm_after, priority=2)
+                            elif norm_after not in skipped_out_of_scope:
+                                skipped_out_of_scope.append(norm_after)
                         except PolicyViolationError:
                             if norm_after not in skipped_out_of_scope:
                                 skipped_out_of_scope.append(norm_after)

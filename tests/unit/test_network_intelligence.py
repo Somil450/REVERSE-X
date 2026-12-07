@@ -114,3 +114,53 @@ async def test_network_engine_correlates_actions_redacts_and_builds_openapi() ->
     assert report.correlations[0].endpoint_signatures == ["POST /api/items"]
     assert report.draft_openapi["openapi"] == "3.1.0"
     assert "/api/items/{id}" in report.draft_openapi["paths"]
+
+
+async def test_arbitrary_url_origin_query_and_nested_db_entity_inference() -> None:
+    from core.behavior.inference_engine import BehavioralInferenceEngine
+    from core.discovery.crawler import _is_same_site
+    from core.evidence.store import EvidenceStore
+
+    assert _is_same_site("https://app.example.com/home", "https://api.example.com/v1") is True
+    assert _is_same_site("https://app.example.com/home", "https://twitter.com/share") is False
+
+    policy = SecurityPolicyEngine(ScopePolicy(allow_local_benchmark=True))
+    net = NetworkIntelligenceEngine(policy)
+    await net.record_raw_http_event(
+        {
+            "url": "http://127.0.0.1:8000/api/orders?status=open&page=1",
+            "method": "GET",
+            "resource_type": "fetch",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": (
+                '{"items": [{"id": 1, "customer": "A", "line_items": [{"sku": "S1", "qty": 2}]}]}'
+            ),
+        }
+    )
+    await net.record_raw_http_event(
+        {
+            "url": "http://127.0.0.1:8000/api/categories",
+            "method": "GET",
+            "resource_type": "xhr",
+            "status": 200,
+            "content_type": "application/json",
+            "response_body": '[{"id": 5, "name": "Electronics"}]',
+        }
+    )
+    rep = net.analyze(title="SPA", target_url="http://127.0.0.1:5173", action_records=[])
+    orders_ep = next(ep for ep in rep.endpoints if ep.path_template == "/api/orders")
+    assert orders_ep.base_url == "http://127.0.0.1:8000"
+    assert orders_ep.query_params == {"status": ["open"], "page": ["1"]}
+
+    ir = BehavioralInferenceEngine(EvidenceStore()).build_ir(
+        project_id="p_spa",
+        job_id="j_spa",
+        target_url="http://127.0.0.1:5173",
+        actions=[],
+        network_report=rep,
+    )
+    by_name = {e.name: {f.name: f.field_type for f in e.fields} for e in ir.entities}
+    assert "Order" in by_name and "customer" in by_name["Order"]
+    assert "Line_item" in by_name and "order_id" in by_name["Line_item"]
+    assert "Category" in by_name and "name" in by_name["Category"]

@@ -151,7 +151,7 @@ async def record_demo() -> Path:
 
             # Create authorized project and launch reconstruction job via UI
             await page.get_by_placeholder("CartCore Benchmark").fill("DemoVault Commerce")
-            await page.get_by_placeholder("http://127.0.0.1:9001").fill(target_url)
+            await page.locator("input[type='url']").first.fill(target_url)
             await page.wait_for_timeout(600)
             await page.locator("form button[type='submit']").first.click()
             await page.wait_for_timeout(1500)

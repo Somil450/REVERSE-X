@@ -46,6 +46,8 @@ class APIEndpoint(BaseModel):
     endpoint_id: str = Field(default_factory=lambda: new_id("ep"))
     method: str
     path_template: str
+    base_url: str | None = None
+    query_params: dict[str, list[str]] = Field(default_factory=dict)
     epistemic_status: EpistemicStatus = EpistemicStatus.OBSERVED
     observed_count: int = 0
     status_codes: list[int] = Field(default_factory=list)

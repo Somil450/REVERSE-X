@@ -3,7 +3,7 @@
 import json
 import re
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import parse_qs, urlparse
 
 import networkx as nx
 
@@ -163,15 +163,35 @@ class NetworkIntelligenceEngine:
         for ev in api_events:
             key = (ev.method, ev.normalized_path)
             ep = ep_map.get(key)
+            parsed_ev = urlparse(ev.url)
+            origin = (
+                f"{parsed_ev.scheme}://{parsed_ev.netloc}"
+                if parsed_ev.scheme and parsed_ev.netloc
+                else None
+            )
             if ep is None:
                 ep = APIEndpoint(
                     method=ev.method,
                     path_template=ev.normalized_path,
+                    base_url=origin,
                     epistemic_status=EpistemicStatus.OBSERVED,
                 )
                 ep_map[key] = ep
+            elif ep.base_url is None and origin is not None:
+                ep.base_url = origin
 
             ep.observed_count += 1
+            if parsed_ev.query:
+                q_dict = parse_qs(parsed_ev.query)
+                for qk, qvals in q_dict.items():
+                    existing_vals = ep.query_params.setdefault(qk, [])
+                    for qv in qvals:
+                        if qv not in existing_vals:
+                            existing_vals.append(qv)
+                if not ep.request_schema:
+                    ep.request_schema = infer_json_schema(
+                        {k: (v[0] if len(v) == 1 else v) for k, v in q_dict.items()}
+                    )
             if ev.status_code and ev.status_code not in ep.status_codes:
                 ep.status_codes.append(ev.status_code)
             if ev.event_id not in ep.evidence_event_ids:

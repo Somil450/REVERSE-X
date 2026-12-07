@@ -4,6 +4,7 @@ import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal, TypedDict
+from urllib.parse import urlparse
 
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.graph import END, START, StateGraph
@@ -329,8 +330,8 @@ class ReverseXWorkflowRunner:
             }
 
         cfg = DiscoveryConfig(
-            max_pages=min(policy.policy.max_pages, 10),
-            max_actions=min(policy.policy.max_actions, 25),
+            max_pages=min(policy.policy.max_pages, 50),
+            max_actions=min(policy.policy.max_actions, 150),
             check_responsive=False,
         )
         discovery = DiscoveryEngine(browser, policy, cfg)
@@ -375,9 +376,19 @@ class ReverseXWorkflowRunner:
                 state.get("discovery_result")
                 or {"target_url": state["target_url"], "strategy": "priority"}
             )
-            if disc.pages:
-                cmds = interactor.plan_page_interactions(disc.pages[0])
-                planned = [c.model_dump(mode="json") for c in cmds]
+            policy = self._get_policy(state)
+            seen_action_keys: set[tuple[str, str]] = set()
+            all_cmds: list[dict[str, Any]] = []
+            for page in disc.pages[: max(1, policy.policy.max_pages)]:
+                for cmd in interactor.plan_page_interactions(page):
+                    cmd_key = (page.url, cmd.selector)
+                    if cmd_key in seen_action_keys:
+                        continue
+                    seen_action_keys.add(cmd_key)
+                    dumped = cmd.model_dump(mode="json")
+                    dumped["page_url"] = page.url
+                    all_cmds.append(dumped)
+            planned = all_cmds[: max(1, policy.policy.max_actions)]
 
         if not planned:
             return {**cp, "pending_action": None}
@@ -442,9 +453,13 @@ class ReverseXWorkflowRunner:
             pending = state.get("pending_action")
             records = list(state.get("action_records", []))
             if interactor is not None and pending is not None:
-                if int(state.get("actions_executed", 0)) == 0:
-                    await ctx["browser"].navigate(state["target_url"])
                 cmd = ActionCommand.model_validate(pending)
+                nav_url = cmd.page_url or state["target_url"]
+                cur_snap = await ctx["browser"].snapshot()
+                if int(state.get("actions_executed", 0)) == 0 or (
+                    cmd.page_url and cur_snap.url.split("#")[0] != cmd.page_url.split("#")[0]
+                ):
+                    await ctx["browser"].navigate(nav_url)
                 rec = await interactor.execute_command(cmd)
                 records.append(rec.model_dump(mode="json"))
                 return {
@@ -465,7 +480,19 @@ class ReverseXWorkflowRunner:
         target_spec = exp.target_endpoint_or_control
         ep_path = target_spec.split(" ", 1)[-1] if " " in target_spec else target_spec
         if ep_path.startswith("/"):
-            probe_url = f"{state['target_url'].rstrip('/')}{ep_path}"
+            net_rep_cur = NetworkIntelligenceReport.model_validate(
+                state.get("network_report") or {}
+            )
+            ep_origin = next(
+                (
+                    e.base_url
+                    for e in net_rep_cur.endpoints
+                    if e.base_url and f"{e.method} {e.path_template}" == target_spec
+                ),
+                None,
+            )
+            probe_base = ep_origin or state["target_url"]
+            probe_url = f"{probe_base.rstrip('/')}{ep_path}"
             try:
                 resp = await safe_http_request(
                     policy=policy,
@@ -951,7 +978,28 @@ class ReverseXWorkflowRunner:
                 if not ep_events:
                     continue
                 sample_req = dict(ep_events[0].request_body or {})
-                probe_url = f"{state['target_url'].rstrip('/')}{ep.path_template}"
+                tgt_host = (urlparse(state["target_url"]).hostname or "").lower()
+                ep_host = (
+                    (urlparse(ep.base_url).hostname or "").lower() if ep.base_url else tgt_host
+                )
+                loopbacks = {"127.0.0.1", "localhost", "::1"}
+                same_project_host = (
+                    ep_host == tgt_host
+                    or (
+                        tgt_host in loopbacks
+                        and ep_host in loopbacks
+                        and policy_eng.policy.allow_local_benchmark
+                    )
+                    or (
+                        len(tgt_host.split(".")) >= 2
+                        and len(ep_host.split(".")) >= 2
+                        and tgt_host.split(".")[-2:] == ep_host.split(".")[-2:]
+                    )
+                )
+                if not same_project_host:
+                    continue
+                probe_base = ep.base_url or state["target_url"]
+                probe_url = f"{probe_base.rstrip('/')}{ep.path_template}"
 
                 async def _probe_sec(
                     payload: dict[str, Any],

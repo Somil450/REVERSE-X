@@ -40,6 +40,28 @@ def _schema_to_fields(schema: dict[str, Any]) -> list[IRField]:
     return fields
 
 
+def _extract_record_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap top-level JSON arrays and pagination wrappers into entity record schema."""
+    if not isinstance(schema, dict):
+        return {}
+    if schema.get("type") == "array":
+        items = schema.get("items", {})
+        return _extract_record_schema(items) if isinstance(items, dict) else {}
+    props = schema.get("properties")
+    if not isinstance(props, dict):
+        return {}
+    for wrap_key in ("items", "data", "results", "records", "rows", "entries"):
+        sub = props.get(wrap_key)
+        if isinstance(sub, dict):
+            if sub.get("type") == "array" and isinstance(sub.get("items"), dict):
+                inner = _extract_record_schema(sub["items"])
+                if inner.get("properties"):
+                    return inner
+            elif sub.get("type") == "object" and isinstance(sub.get("properties"), dict):
+                return sub
+    return schema
+
+
 def _entity_name_from_path(path_template: str) -> str:
     parts = [
         p
@@ -48,7 +70,13 @@ def _entity_name_from_path(path_template: str) -> str:
     ]
     if not parts:
         return "Resource"
-    word = parts[-1].rstrip("s") or parts[-1]
+    word = parts[-1]
+    if len(word) > 4 and word.endswith("ies"):
+        word = word[:-3] + "y"
+    elif len(word) > 4 and word.endswith(("classes", "statuses", "addresses")):
+        word = word[:-2]
+    elif len(word) > 2 and word.endswith("s") and not word.endswith("ss"):
+        word = word.rstrip("s") or word
     return word.capitalize()
 
 
@@ -238,25 +266,61 @@ class BehavioralInferenceEngine:
             if ep.method not in {"POST", "GET", "PUT", "PATCH"}:
                 continue
             name = _entity_name_from_path(ep.path_template)
-            resp_schema = next(iter(ep.response_schemas.values()), {})
-            fields = _schema_to_fields(resp_schema or ep.request_schema)
-            if not fields:
+            resp_raw = next(iter(ep.response_schemas.values()), {})
+            resp_rec = _extract_record_schema(resp_raw)
+            req_rec = _extract_record_schema(ep.request_schema)
+
+            resp_fields = _schema_to_fields(resp_rec)
+            req_fields = _schema_to_fields(req_rec)
+            # Merge response record fields with request payload fields cleanly
+            merged_fields: list[IRField] = list(resp_fields)
+            seen_f = {f.name for f in merged_fields}
+            for rf in req_fields:
+                if rf.name not in seen_f:
+                    merged_fields.append(rf)
+                    seen_f.add(rf.name)
+
+            if not merged_fields:
                 continue
             refs = [ev_by_net_id[eid] for eid in ep.evidence_event_ids if eid in ev_by_net_id]
             if name not in by_name:
                 by_name[name] = IREntity(
                     name=name,
-                    fields=fields,
+                    fields=merged_fields,
                     epistemic_status=EpistemicStatus.INFERRED,
                     evidence_refs=refs,
                 )
             else:
                 existing_names = {f.name for f in by_name[name].fields}
-                for f in fields:
+                for f in merged_fields:
                     if f.name not in existing_names:
                         by_name[name].fields.append(f)
                         existing_names.add(f.name)
                 by_name[name].evidence_refs = sorted(set(by_name[name].evidence_refs + refs))
+
+            # Infer normalized child sub-entities for nested arrays of objects (e.g. line_items)
+            for fname, fmeta in (resp_rec.get("properties") or {}).items():
+                if isinstance(fmeta, dict) and fmeta.get("type") == "array":
+                    child_obj = fmeta.get("items", {})
+                    if isinstance(child_obj, dict) and isinstance(
+                        child_obj.get("properties"), dict
+                    ):
+                        child_name = _entity_name_from_path(f"/{fname}")
+                        if child_name == name:
+                            child_name = f"{name}Item"
+                        child_fields = _schema_to_fields(child_obj)
+                        fk_name = f"{name.lower()}_id"
+                        if child_fields and not any(cf.name == fk_name for cf in child_fields):
+                            child_fields.insert(
+                                0, IRField(name=fk_name, field_type="integer", required=True)
+                            )
+                        if child_fields and child_name not in by_name:
+                            by_name[child_name] = IREntity(
+                                name=child_name,
+                                fields=child_fields,
+                                epistemic_status=EpistemicStatus.INFERRED,
+                                evidence_refs=refs,
+                            )
         return list(by_name.values())
 
     @staticmethod

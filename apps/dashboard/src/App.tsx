@@ -319,9 +319,12 @@ export default function App() {
                     onChange={(e) => setTargetUrl(e.target.value)}
                     required
                     type="url"
-                    placeholder="http://127.0.0.1:9001"
+                    placeholder="https://app.example.com or http://127.0.0.1:9001"
                     className="w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm"
                   />
+                  <p className="mt-1 text-[11px] text-slate-400">
+                    Traces same-domain UI pages, XHR/fetch/GraphQL backend APIs, and inferred DB schemas.
+                  </p>
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
