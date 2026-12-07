@@ -139,7 +139,7 @@ Measured directly across **60 runs per method** (20 apps × seeds `[11, 22, 33]`
 
 **Key Findings:**
 - `reversex_scare_full` achieves **100% held-out accuracy** across the 20 ReverseBench applications (`dev`, `val`, and `eval`) with **36.4% fewer active interactions** than random exploration (`3.32` vs `5.22`), **44.2% fewer** than BFS (`5.95`), and **58.5% fewer** than budget-capped AALpy $L^*$ (`8.00`), while outperforming passive `llm_only` inference (`0.7414`, and `0.6794` on held-out `eval`).
-- **SCARE V3 & v1.1 Generalization Across 36 Unseen Rules:** After v1.0 live validation identified structural budget starvation in SCARE V2 (`0.8750` vs `0.9688` `pure_ig` across 16 targets), **REVERSE-X v1.1** introduced **SCARE V3** (`core/learning/scare_v3.py`), exact `Decimal` rounding (`arithmetic_inference.py`), two-sided/disjoint bounds (`constraint_solver.py`), multi-source state transition exploration (`state_explorer.py`), and Z3 CEGIS multivariate synthesis (`multivariate_inference.py`). Across **24 locked `final_eval` targets × 3 seeds = `72` runs/method (`B = 10`)** in [`stage6_v11_eval.json`](benchmarks/results/stage6_v11_eval.json), **`scare_v3`** achieved **`0.9609 ± 0.0186` accuracy** (`0.0043` MAE), outperforming `scare_v2` (`0.9192`), `pure_ig` (`0.8968`), `scare_v1` (`0.8825`), `aalpy_active` (`0.8968`), and `seed_only` (`0.5782`), with `1.00` unsupported behavior detection rate. See [`SCARE_V3_ALGORITHM.md`](SCARE_V3_ALGORITHM.md), [`MULTIVARIATE_INFERENCE.md`](MULTIVARIATE_INFERENCE.md), and [`LIVE_VALIDATION_REPORT.md`](LIVE_VALIDATION_REPORT.md).
+- **SCARE V3 & v1.1 Generalization Across 36 Unseen Rules:** After v1.0 live validation identified structural budget starvation in SCARE V2 (`0.8750` vs `0.9688` `pure_ig` across 16 targets), **REVERSE-X v1.1** introduced **SCARE V3** (`core/learning/scare_v3.py`), exact `Decimal` rounding (`arithmetic_inference.py`), two-sided/disjoint bounds (`constraint_solver.py`), multi-source state transition exploration (`state_explorer.py`), and Z3 CEGIS multivariate synthesis (`multivariate_inference.py`). Across **24 locked `final_eval` targets × 3 seeds = `72` runs/method (`B = 10`, zero oracle leakage)** in [`stage6_v11_eval.json`](benchmarks/results/stage6_v11_eval.json) (independently reproduced in `stage6_v11_repro_check.json` with `19.13 MB` peak heap), **`scare_v3`** achieved **`0.9798 ± 0.0127` accuracy** (`0.0064` MAE, **`1.00` rounding accuracy**), outperforming `scare_v2` (`0.9536`), `pure_ig` (`0.8968`, `+0.0829 ± 0.0502`), `uncertainty_al` (`0.8909`), `scare_v1` (`0.8825`), `aalpy_active` (`0.8968`, `18.00` req), and `seed_only` (`0.5435`), with `1.00` unsupported behavior detection rate. See [`SCARE_V3_ALGORITHM.md`](SCARE_V3_ALGORITHM.md), [`MULTIVARIATE_INFERENCE.md`](MULTIVARIATE_INFERENCE.md), and [`LIVE_VALIDATION_REPORT.md`](LIVE_VALIDATION_REPORT.md).
 
 ---
 
@@ -228,13 +228,14 @@ npm run dev
 Open **`http://localhost:5173`** (API docs available at **`http://127.0.0.1:8000/docs`**).
 
 ### 3. Run Full Verification Suite
-Verified passing across the repository post-v1.1 upgrade (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
+Verified passing across the repository post-v1.1 acceptance (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
 ```powershell
 .\.venv\Scripts\ruff.exe check .                      # All checks passed
-.\.venv\Scripts\ruff.exe format --check .             # 162 files formatted
+.\.venv\Scripts\ruff.exe format --check .             # 165 files formatted
 .\.venv\Scripts\mypy.exe core adapters apps benchmarks # 94 source files, 0 errors
-.\.venv\Scripts\pytest.exe -v                         # 65 passed in 1107.15s (0:18:27)
-cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules, 11.85s)
+.\.venv\Scripts\pytest.exe -v                         # 65 passed in 816.45s (0:13:36)
+cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules, 11.24s)
+.\.venv\Scripts\python.exe scripts\record_demo.py     # Real Chromium demo video -> docs/assets/reversex_v11_demo.webm
 ```
 
 ### 4. Run ReverseBench Evaluation
@@ -253,7 +254,7 @@ docker compose up --build -d
 
 - **Engineering & Architecture:** [Requirements](docs/REQUIREMENTS.md) · [Architecture](docs/ARCHITECTURE.md) · [HLD](docs/HLD.md) · [LLD](docs/LLD.md) · [Threat Model](docs/THREAT_MODEL.md)
 - **ADRs & Diagrams:** [ADR-001](docs/adr/ADR-001-modular-monolith-and-clean-architecture.md) · [ADR-002](docs/adr/ADR-002-provider-independent-llm-and-scare-grounding.md) · [ADR-003](docs/adr/ADR-003-epistemic-labeling-and-untrusted-target-isolation.md) · [Diagrams](docs/diagrams/component_diagram.md)
-- **Guides:** [API Guide](docs/API_GUIDE.md) · [User Guide](docs/USER_GUIDE.md) · [Deployment Guide](docs/DEPLOYMENT.md)
+- **Guides & Release Artifacts:** [Installation Guide](INSTALLATION.md) · [Artifact Package](ARTIFACT_PACKAGE.md) · [UI Walkthrough Video](docs/assets/reversex_v11_demo.webm) ([Recorder](scripts/record_demo.py)) · [API Guide](docs/API_GUIDE.md) · [User Guide](docs/USER_GUIDE.md) · [Deployment Guide](docs/DEPLOYMENT.md)
 - **v1.1 Reports, Audit & Verification:** [SCARE V3 Algorithm](SCARE_V3_ALGORITHM.md) · [Multivariate Inference](MULTIVARIATE_INFERENCE.md) · [Live Validation Report](LIVE_VALIDATION_REPORT.md) · [Implementation Audit](IMPLEMENTATION_AUDIT.md) · [Boundary Discovery](BOUNDARY_DISCOVERY.md) · [SCARE Analysis](SCARE_ALGORITHM_ANALYSIS.md) · [Benchmark Methodology](BENCHMARK_METHODOLOGY.md) · [Real LLM Verification](REAL_LLM_VERIFICATION.md) · [E2E Verification](END_TO_END_VERIFICATION.md) · [Security Audit](SECURITY_AUDIT.md) · [Performance Report](PERFORMANCE_REPORT.md) · [Research Manuscript](RESEARCH_MANUSCRIPT.md) · [Development Status](DEVELOPMENT_STATUS.md)
 - **Research & Benchmarks:** [Prior Art](docs/PRIOR_ART.md) · [Research Gap (SCARE)](docs/RESEARCH_GAP.md) · [Benchmark Plan](docs/BENCHMARK_PLAN.md) · [Original Manuscript](docs/RESEARCH_MANUSCRIPT.md)
 

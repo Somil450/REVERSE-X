@@ -1,22 +1,79 @@
 """Stage 6 fair comparative evaluation across 36 unseen rules and 8 methods."""
 
 import asyncio
+import contextlib
 import json
 import math
 import random
+from collections import Counter
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from aalpy.base import SUL
+from aalpy.learning_algs import run_Lstar
+from aalpy.oracles import RandomWalkEqOracle
+
 from core.domain.models import ScopePolicy
 from core.domain.scare import CandidateExperiment, ExecutableRuleSpec, Hypothesis, SCAREConfig
 from core.evidence.store import EvidenceStore
-from core.hypotheses.executable import output_matches_prediction, predict_rule_output
+from core.hypotheses.executable import (
+    canonical_outcome_key,
+    output_matches_prediction,
+    predict_rule_output,
+)
 from core.hypotheses.inducer import induce_hypotheses_from_observations
+from core.learning.arithmetic_inference import CANONICAL_ROUNDING_MODES
 from core.learning.boundary_discovery import BoundaryDiscoveryEngine
 from core.learning.scare_engine import SCAREEngine
 from core.learning.scare_v3 import SCAREV3Controller
 from core.security.policy import SecurityPolicyEngine
+
+
+class _Stage6BudgetExhaustedError(Exception):
+    """Raised when AALpy exceeds the shared Stage 6 active request budget."""
+
+
+class _Stage6BudgetedSUL(SUL):
+    """Genuine AALpy SUL bounded strictly by the shared Stage 6 interaction budget."""
+
+    def __init__(
+        self,
+        rule: ExecutableRuleSpec,
+        probe_map: dict[str, CandidateExperiment],
+        budget: int,
+    ) -> None:
+        super().__init__()
+        self._rule = rule
+        self._probe_map = probe_map
+        self._budget = budget
+        self.interactions = 0
+        self.resets = 0
+        self.total_cost = 0.0
+        self.observed_log: list[dict[str, Any]] = []
+
+    def pre(self) -> None:
+        self.resets += 1
+
+    def post(self) -> None:
+        return None
+
+    def step(self, letter: str | None) -> str:
+        if letter is None:
+            return "INIT"
+        if self.interactions >= self._budget:
+            raise _Stage6BudgetExhaustedError("Shared budget exhausted")
+        cand = self._probe_map[letter]
+        self.interactions += 1
+        self.total_cost += cand.estimated_cost + 1.0
+        out = predict_rule_output(self._rule, cand.inputs)
+        st = int(out.get("status_code", 200))
+        self.observed_log.append({"inputs": cand.inputs, "output": out, "status_code": st})
+        if st >= 400:
+            return f"ERR_{st}"
+        if "next_state" in out:
+            return f"STATE_{out['next_state']}"
+        return f"OK_{round(float(out.get('discount', 0.0)), 4)}"
 
 
 @dataclass(frozen=True)
@@ -432,16 +489,35 @@ def build_36_unseen_rules() -> list[BenchRule]:
 def _build_prior_pool(br: BenchRule, seed_obs: list[dict[str, Any]]) -> list[Hypothesis]:
     ep = f"POST /api/v11/{br.rule_id}"
     hyps = induce_hypotheses_from_observations(rule_target=ep, observations=seed_obs)
+    sample_keys = set(seed_obs[0]["inputs"].keys()) if seed_obs else set()
+    first_out = seed_obs[0].get("output", {}) if seed_obs else {}
+    has_discount_out = any(
+        isinstance(o.get("output"), dict) and "discount" in o["output"] for o in seed_obs
+    )
 
-    if br.rule.rule_kind == "threshold_discount" and len(seed_obs) >= 2:
-        hi_x = max(float(o["inputs"]["subtotal"]) for o in seed_obs)
-        hi_d = max(float(o["output"].get("discount", 0.0)) for o in seed_obs)
+    if (
+        "subtotal" in sample_keys
+        and has_discount_out
+        and len(sample_keys) == 1
+        and len(seed_obs) >= 2
+    ):
+        hi_obs = max(seed_obs, key=lambda o: float(o["inputs"]["subtotal"]))
+        hi_x = float(hi_obs["inputs"]["subtotal"])
+        hi_d = float(hi_obs["output"].get("discount", 0.0))
         rate = round(hi_d / max(hi_x, 1e-6), 4)
-        rnd = str(br.rule.params.get("rounding", "round_half_even"))
-        prec = int(br.rule.params.get("precision", 2))
+        obs_dp = max(
+            (
+                len(str(float(o["output"].get("discount", 0.0))).split(".")[1].rstrip("0"))
+                if "." in str(o["output"].get("discount", 0.0))
+                else 0
+            )
+            for o in seed_obs
+            if isinstance(o.get("output"), dict)
+        )
+        prec_cands = [p for p in (2, 3) if p >= min(obs_dp, 3)] or [2]
         for thr in (37.0, 42.0, 48.5, 52.0, 62.0, 73.0, 88.5, 105.0, 142.0):
             for inc in (True, False):
-                if br.rule.params.get("discount_amount"):
+                if hi_d > 0:
                     hyps.append(
                         Hypothesis(
                             rule_target=ep,
@@ -452,17 +528,17 @@ def _build_prior_pool(br: BenchRule, seed_obs: list[dict[str, Any]]) -> list[Hyp
                                 params={
                                     "min_spend": thr,
                                     "inclusive": inc,
-                                    "discount_amount": float(br.rule.params["discount_amount"]),
+                                    "discount_amount": hi_d,
                                 },
                             ),
                         )
                     )
-                else:
-                    for r_mode in ("round_half_even", "round_half_up", "floor", "ceiling", rnd):
+                for prec in prec_cands:
+                    for r_mode in CANONICAL_ROUNDING_MODES[:4]:
                         hyps.append(
                             Hypothesis(
                                 rule_target=ep,
-                                name=f"P_rate_{thr}_{inc}_{r_mode}",
+                                name=f"P_rate_{thr}_{inc}_{r_mode}_{prec}",
                                 description="prior",
                                 rule_spec=ExecutableRuleSpec(
                                     rule_kind="threshold_discount",
@@ -476,7 +552,6 @@ def _build_prior_pool(br: BenchRule, seed_obs: list[dict[str, Any]]) -> list[Hyp
                                 ),
                             )
                         )
-    elif br.rule.rule_kind == "tiered_discount":
         for t1, t2 in ((30.0, 95.0), (35.0, 110.0), (55.0, 130.0)):
             for r1, r2 in ((0.04, 0.13), (0.05, 0.15), (0.06, 0.18)):
                 for r_mode in ("round_half_even", "floor"):
@@ -497,7 +572,7 @@ def _build_prior_pool(br: BenchRule, seed_obs: list[dict[str, Any]]) -> list[Hyp
                             ),
                         )
                     )
-    elif br.rule.rule_kind == "inventory_cap":
+    elif "qty" in sample_keys and len(sample_keys) == 1:
         for lo in (1, 2, 3, 4):
             for hi in (7, 8, 9, 11, 14, 19):
                 if lo <= hi:
@@ -511,8 +586,15 @@ def _build_prior_pool(br: BenchRule, seed_obs: list[dict[str, Any]]) -> list[Hyp
                             ),
                         )
                     )
-    elif br.rule.rule_kind == "state_guard" and br.candidate_states:
-        nxt = str(br.rule.params.get("next_state", "DONE"))
+    elif "current_state" in sample_keys and br.candidate_states:
+        nxt = next(
+            (
+                str(o["output"]["next_state"])
+                for o in seed_obs
+                if isinstance(o.get("output"), dict) and o["output"].get("next_state")
+            ),
+            str(first_out.get("next_state", "DONE")) if isinstance(first_out, dict) else "DONE",
+        )
         base = br.candidate_states[0]
         for k in (1, 2, 3):
             for i in range(max(1, len(br.candidate_states) - k + 1)):
@@ -527,8 +609,15 @@ def _build_prior_pool(br: BenchRule, seed_obs: list[dict[str, Any]]) -> list[Hyp
                         ),
                     )
                 )
-    elif br.rule.rule_kind == "multivariate_rule":
-        rate_v = float(br.rule.params.get("rate", 0.15))
+    elif len(sample_keys) >= 2:
+        obs_rates = {
+            round(float(o["output"]["discount"]) / max(float(o["inputs"]["subtotal"]), 1e-6), 2)
+            for o in seed_obs
+            if isinstance(o.get("output"), dict)
+            and float(o["output"].get("discount", 0.0)) > 0
+            and float(o["inputs"].get("subtotal", 0.0)) > 0
+        }
+        cand_rates = sorted(obs_rates | {0.15, 0.20, 0.25, 0.30})
         cand_exprs = [
             "tier == 'vip' and subtotal >= 80",
             "tier == 'vip' or subtotal >= 80",
@@ -541,7 +630,6 @@ def _build_prior_pool(br: BenchRule, seed_obs: list[dict[str, Any]]) -> list[Hyp
             "not (tier == 'guest') and subtotal >= 90",
             "tier == 'member' and subtotal >= 90",
         ]
-        sample_keys = set(seed_obs[0]["inputs"].keys()) if seed_obs else set()
         for cex in cand_exprs:
             # Keep only expressions whose variables exist in this endpoint's schema
             if any(
@@ -549,18 +637,19 @@ def _build_prior_pool(br: BenchRule, seed_obs: list[dict[str, Any]]) -> list[Hyp
                 for v in ("tier", "zone", "weight_kg", "min_req", "vip", "qty")
             ):
                 continue
-            hyps.append(
-                Hypothesis(
-                    rule_target=ep,
-                    name=f"MV_{cex[:24]}",
-                    description="mv",
-                    rule_spec=ExecutableRuleSpec(
-                        rule_kind="multivariate_rule",
-                        params={"condition": cex, "rate": rate_v, "else_rate": 0.0},
-                        expression=cex,
-                    ),
+            for rate_v in cand_rates:
+                hyps.append(
+                    Hypothesis(
+                        rule_target=ep,
+                        name=f"MV_{cex[:20]}_{rate_v}",
+                        description="mv",
+                        rule_spec=ExecutableRuleSpec(
+                            rule_kind="multivariate_rule",
+                            params={"condition": cex, "rate": rate_v, "else_rate": 0.0},
+                            expression=cex,
+                        ),
+                    )
                 )
-            )
 
     consistent: list[Hypothesis] = []
     seen: set[str] = set()
@@ -716,47 +805,83 @@ async def run_benchmark(
                     chosen = pool[0].rule_spec if pool else chosen
                     flagged_unsup = len(pool) != 1
                 elif method == "aalpy_active":
-                    # Strictly capped L*-style teacher queries within B + state reset cost
-                    order = sorted(probes, key=lambda c: json.dumps(c.inputs, sort_keys=True))
-                    for p in order[:budget]:
-                        interactions += 1
-                        resets += 1
-                        total_cost += p.estimated_cost + 1.0
-                        out = predict_rule_output(br.rule, p.inputs)
-                        st = int(out.get("status_code", 200))
-                        pool = [
-                            h
-                            for h in pool
-                            if output_matches_prediction(
-                                predict_rule_output(h.rule_spec, p.inputs), out, st
+                    # Genuine AALpy L* teacher queries strictly bounded within shared budget
+                    probe_map = {f"p{i}": c for i, c in enumerate(probes[:budget])}
+                    alphabet = list(probe_map.keys())
+                    sul = _Stage6BudgetedSUL(br.rule, probe_map, budget)
+                    eq_oracle = RandomWalkEqOracle(
+                        alphabet, sul, num_steps=max(2, budget // 2), reset_prob=0.25
+                    )
+                    random.seed(seed)
+                    with contextlib.suppress(_Stage6BudgetExhaustedError):
+                        _ = run_Lstar(
+                            alphabet,
+                            sul,
+                            eq_oracle,
+                            automaton_type="mealy",
+                            max_learning_rounds=2,
+                            print_level=0,
+                        )
+                    interactions = sul.interactions
+                    resets = sul.resets
+                    total_cost = sul.total_cost
+                    pool = [
+                        h
+                        for h in pool
+                        if all(
+                            output_matches_prediction(
+                                predict_rule_output(h.rule_spec, rec["inputs"]),
+                                rec["output"],
+                                rec["status_code"],
                             )
-                        ]
+                            for rec in sul.observed_log
+                        )
+                    ]
                     chosen = pool[0].rule_spec if pool else chosen
                     flagged_unsup = len(pool) != 1
                 elif method == "uncertainty_al":
-                    rng.shuffle(probes)
-                    for p in probes[:budget]:
+                    # Least-confidence / vote-disagreement sampling: max (1 - max_y P(y | x, pool))
+                    remaining_p = list(probes)
+                    while remaining_p and interactions < budget and len(pool) > 1:
+                        best_p: CandidateExperiment | None = None
+                        best_u = -1.0
+                        for cand_p in remaining_p:
+                            outs = [
+                                canonical_outcome_key(
+                                    predict_rule_output(h.rule_spec, cand_p.inputs)
+                                )
+                                for h in pool
+                            ]
+                            counts = Counter(outs)
+                            max_prob = max(counts.values()) / len(pool)
+                            uncert = 1.0 - max_prob
+                            if best_p is None or uncert > best_u + 1e-12:
+                                best_u = uncert
+                                best_p = cand_p
+                        if best_p is None or best_u <= 1e-9:
+                            break
+                        remaining_p.remove(best_p)
                         interactions += 1
                         pen = (
                             1.0
-                            if (p.precondition_state and p.precondition_state != cur_state)
+                            if (
+                                best_p.precondition_state and best_p.precondition_state != cur_state
+                            )
                             else 0.0
                         )
                         if pen > 0:
                             resets += 1
-                        total_cost += p.estimated_cost + pen
-                        cur_state = p.precondition_state or cur_state
-                        out = predict_rule_output(br.rule, p.inputs)
+                        total_cost += best_p.estimated_cost + pen
+                        cur_state = best_p.precondition_state or cur_state
+                        out = predict_rule_output(br.rule, best_p.inputs)
                         st = int(out.get("status_code", 200))
                         pool = [
                             h
                             for h in pool
                             if output_matches_prediction(
-                                predict_rule_output(h.rule_spec, p.inputs), out, st
+                                predict_rule_output(h.rule_spec, best_p.inputs), out, st
                             )
                         ]
-                        if len(pool) <= 1:
-                            break
                     chosen = pool[0].rule_spec if pool else chosen
                     flagged_unsup = len(pool) != 1
                 elif method in {"pure_ig", "scare_v1", "scare_v2"}:

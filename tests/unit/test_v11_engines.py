@@ -42,6 +42,22 @@ def test_stage1_decimal_rounding_modes_and_distinguishing_probes() -> None:
     assert res_half_up.inferred_mode == "round_half_up"
     assert res_half_up.inferred_precision == 2
 
+    # Repeating-decimal rate (0.09) and trailing-zero (0.07) preserve precision=2 & ties
+    res_rep = engine.evaluate_observations(
+        rate_observations=[(60.0, 0.09, 5.4), (101.33, 0.09, 9.12)]
+    )
+    assert res_rep.inferred_precision == 2
+    assert res_rep.is_ambiguous is True
+    assert any(
+        apply_rounding(px * 0.09, mode="round_half_up", precision=2)
+        != apply_rounding(px * 0.09, mode="round_half_even", precision=2)
+        for px in res_rep.distinguishing_probes
+    )
+    res_tz = engine.evaluate_observations(
+        rate_observations=[(60.0, 0.07, 4.2), (101.33, 0.07, 7.1)]
+    )
+    assert res_tz.inferred_precision == 2
+
 
 def test_stage1_tiered_discount_respects_decimal_rounding_and_precision() -> None:
     spec = ExecutableRuleSpec(

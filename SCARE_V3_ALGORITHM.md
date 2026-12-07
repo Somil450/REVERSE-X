@@ -48,18 +48,22 @@ If cost-weighted or semantic scoring selects a first-step candidate whose Expect
 
 ## 4. Empirical Locked-Eval Summary ([`scripts/run_stage6_v11_benchmark.py`](file:///C:/Users/anand/REVERSE-X/scripts/run_stage6_v11_benchmark.py))
 
-Across **24 locked unseen evaluation rules × 3 seeds (`72` runs/method)** with equal active budget $B = 10$ (`benchmarks/results/stage6_v11_eval.json`):
+Across **24 locked unseen evaluation rules × 3 seeds (`72` runs/method)** with equal active budget $B = 10$ (`benchmarks/results/stage6_v11_eval.json`, independently reproduced in [`benchmarks/results/stage6_v11_repro_check.json`](file:///C:/Users/anand/REVERSE-X/benchmarks/results/stage6_v11_repro_check.json) with `19.13 MB` peak traced memory):
 
-| Method | Mean Acc ± 95% CI | Boundary MAE | Rounding Acc | State Acc | Multivariate Acc | Mean Int | Mean Cost | Unsupported Det |
-| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
-| `seed_only` | `0.5782 ± 0.0480` | `42.500` | `0.25` | `0.80` | `0.67` | `0.00` | `0.00` | `0.00` |
-| `random_exploration` | `0.8968 ± 0.0462` | `8.286` | `0.25` | `1.00` | `1.00` | `4.42` | `6.60` | `1.00` |
-| `aalpy_active` | `0.8968 ± 0.0462` | `8.286` | `0.25` | `1.00` | `1.00` | `5.38` | `10.40` | `1.00` |
-| `pure_ig` | `0.8968 ± 0.0462` | `0.607` | `0.25` | `1.00` | `1.00` | `3.28` | `4.42` | `1.00` |
-| `scare_v1` | `0.8825 ± 0.0487` | `1.357` | `0.25` | `0.93` | `1.00` | `3.76` | `3.80` | `1.00` |
-| `scare_v2` | `0.9192 ± 0.0348` | `0.004` | `0.00` | `0.93` | `1.00` | `8.17` | `5.87` | `1.00` |
-| **`scare_v3`** | **`0.9609 ± 0.0186`** | **`0.004`** | `0.50` | `0.93` | **`1.00`** | `6.68` | `5.65` | `1.00` |
-| `ablation_v3_no_boundary` | `0.9450 ± 0.0296` | `0.841` | `0.58` | `0.93` | `1.00` | `4.93` | `4.77` | `1.00` |
+| Method | Mean Acc ± 95% CI | Boundary MAE | Rounding Acc | State Acc | Multivariate Acc | Mean Int | Mean Req | Mean Cost | Unsupported Det |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: | :---: |
+| `seed_only` | `0.5435 ± 0.0563` | `42.500` | `0.25` | `0.80` | `0.67` | `0.00` | `2.00` | `0.00` | `0.00` |
+| `random_exploration` | `0.8968 ± 0.0462` | `8.286` | `0.25` | `1.00` | `1.00` | `4.42` | `8.69` | `6.60` | `1.00` |
+| `aalpy_active` (`run_Lstar`) | `0.8968 ± 0.0462` | `8.286` | `0.25` | `1.00` | `1.00` | `10.00` | `18.00` | `18.53` | `1.00` |
+| `uncertainty_al` ($1-\max P(y)$) | `0.8909 ± 0.0479` | `3.678` | `0.25` | `1.00` | `1.00` | `2.79` | `5.92` | `4.17` | `1.00` |
+| `pure_ig` | `0.8968 ± 0.0462` | `0.607` | `0.25` | `1.00` | `1.00` | `3.43` | `6.46` | `4.68` | `1.00` |
+| `scare_v1` | `0.8825 ± 0.0487` | `1.365` | `0.25` | `0.93` | `1.00` | `3.78` | `6.25` | `3.91` | `1.00` |
+| `scare_v2` | `0.9536 ± 0.0271` | `0.001` | `0.67` | `0.93` | `1.00` | `7.93` | `10.21` | `5.75` | `1.00` |
+| **`scare_v3`** | **`0.9798 ± 0.0127`** | **`0.006`** | **`1.00`** | `0.93` | **`1.00`** | `6.90` | `8.90` | `5.85` | `1.00` |
+| `ablation_v3_no_ig_fallback` | `0.9798 ± 0.0127` | `0.011` | `1.00` | `0.93` | `1.00` | `6.86` | `8.86` | `5.77` | `1.00` |
+| `ablation_v3_no_boundary` | `0.9520 ± 0.0292` | `0.841` | `0.75` | `0.93` | `1.00` | `5.28` | `7.28` | `5.02` | `1.00` |
 
-- **Paired `SCARE V3` vs `Pure IG` (`72` runs):** `wins = 18`, `ties = 45`, `losses = 9`, **`+0.0641 ± 0.0473` mean accuracy delta** (with `pure_ig` retaining lower cost `4.42` vs `5.65` and slightly higher state-transition score `1.00` vs `0.93`).
-- **Paired `SCARE V3` vs `SCARE V2` (`72` runs):** `wins = 12`, `ties = 55`, `losses = 5`, **`+0.0417 ± 0.0307` mean accuracy delta** at fewer active probes (`6.68` vs `8.17`) and lower cost (`5.65` vs `5.87`).
+- **Paired `SCARE V3` vs `Pure IG` (`72` runs):** `wins = 21`, `ties = 42`, `losses = 9`, **`+0.0829 ± 0.0502` mean accuracy delta** (with `pure_ig` retaining lower cost `4.68` vs `5.85` and slightly higher state-transition score `1.00` vs `0.93`).
+- **Paired `SCARE V3` vs `SCARE V2` (`72` runs):** `wins = 7`, `ties = 60`, `losses = 5`, **`+0.0261 ± 0.0280` mean accuracy delta** at fewer active probes (`6.90` vs `7.93`).
+- **Rounding Defect Resolution:** Fixing `Decimal` trailing-zero precision fallback (`default_precision=2`), exact tie-preserving quotient search (`round_half_even` vs `round_half_up`), greedy pair-coverage diversity in `ArithmeticInferenceEngine`, and multi-step `Phase 2C` (`tiered_discount` support + probe reservation) lifted locked-eval rounding accuracy from `0.50` to **`1.00`**.
+- **Baseline Audit Note:** Eliminating the `rng.shuffle` duplication in `uncertainty_al` and wiring real `aalpy.learning_algs.run_Lstar` in `aalpy_active` confirmed distinct algorithmic trajectories; `random_exploration`, `aalpy_active`, and `pure_ig` share `0.8968` aggregate accuracy strictly because discrete candidate filtering over the shared finite `br.candidates` pool hits the same coarse-grid accuracy ceiling without continuous boundary/rounding synthesis (`8.286` vs `0.607` vs `0.006` MAE).

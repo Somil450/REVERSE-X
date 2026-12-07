@@ -81,3 +81,14 @@ To support Android, desktop, and binary/bytecode targets later without altering 
 - `TargetDriver` protocol abstracts `discover_surface()`, `execute_action()`, `observe_events()`, and `reset_state()`.
 - `EvidenceRecord.kind` and `BehavioralIR` are target-agnostic (states, events, guards, schemas, rules).
 - `BackendGenerator` and `FrontendGenerator` protocols allow plugging in Node.js, Spring Boot, or mobile generators alongside the initial FastAPI + React/TS generators.
+
+---
+
+## 6. REVERSE-X v1.1 Learning & Synthesis Subsystems
+
+Within `core/learning/` and `core/synthesis/`, v1.1 adds modular specializers orchestrated by `SCAREV3Controller`:
+- **`SCAREV3Controller` (`core/learning/scare_v3.py`):** 6-arm contextual EVOI controller balancing structural IG hypothesis pruning with residual boundary/state/arithmetic refinement and an `80%` pure-IG fallback.
+- **`BoundaryDiscoveryEngine` (`core/learning/boundary_discovery.py`):** Adaptive binary search, Z3 interval refinement, two-sided/disjoint bounds, and uncertainty intervals (`IRBoundaryInterval`, `IRUnknown`).
+- **`ArithmeticInferenceEngine` (`core/learning/arithmetic_inference.py`):** Exact `Decimal` rounding (`round_half_even`, `round_half_up`, `floor`, `ceiling`, `truncate`), configurable precision (`0..6`), greedy pairwise probe selection, and standalone `_rx_dec`/`_rx_round` synthesis.
+- **`StateTransitionExplorer` (`core/learning/state_explorer.py`):** State-action coverage matrix discovering multi-source transitions (`allowed_from`) with open-world uncertainty flagging.
+- **`MultivariateInferenceEngine` (`core/learning/multivariate_inference.py`):** OFAT + covering design, in-slice numeric bisection, ID3 trees, Z3 CEGIS disambiguation, and AST `_rx_eval` backend synthesis.

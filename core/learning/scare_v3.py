@@ -418,6 +418,37 @@ class SCAREV3Controller:
                 )
                 rem_budget = max(0, total_budget - interactions_used)
 
+        def _collect_rate_obs(spec: ExecutableRuleSpec) -> list[tuple[float, float, float]]:
+            out_r_obs: list[tuple[float, float, float]] = []
+            if spec.params.get("discount_amount") is not None:
+                return out_r_obs
+            rate_val = spec.params.get("rate")
+            tiers = spec.params.get("tiers")
+            for o in obs_list:
+                inp = o.get("inputs", {})
+                out = o.get("output", {})
+                if (
+                    not isinstance(inp, dict)
+                    or axis_name not in inp
+                    or not isinstance(out, dict)
+                    or float(out.get("discount", 0.0)) <= 0
+                ):
+                    continue
+                x_v = float(inp[axis_name])
+                matched_r: float | None = float(rate_val) if rate_val else None
+                if matched_r is None and isinstance(tiers, list):
+                    for tr in sorted(
+                        tiers, key=lambda item: float(item.get("min_spend", 0.0)), reverse=True
+                    ):
+                        thr_t = float(tr.get("min_spend", 0.0))
+                        ok_t = (x_v >= thr_t) if tr.get("inclusive", True) else (x_v > thr_t)
+                        if ok_t and tr.get("rate") is not None:
+                            matched_r = float(tr["rate"])
+                            break
+                if matched_r is not None and matched_r > 0:
+                    out_r_obs.append((x_v, matched_r, float(out["discount"])))
+            return out_r_obs
+
         # Phase 2B: Structure-preserving numeric & rounding refinement on residual budget
         if (
             rem_budget > 0
@@ -442,6 +473,16 @@ class SCAREV3Controller:
                         ),
                     ),
                 )
+                # Reserve 2 probes for Phase 2C when proportional rounding/precision is ambiguous
+                if not is_integer and rem_budget >= 4:
+                    pre_r_obs = _collect_rate_obs(chosen)
+                    if (
+                        pre_r_obs
+                        and ArithmeticInferenceEngine()
+                        .evaluate_observations(rate_observations=pre_r_obs)
+                        .is_ambiguous
+                    ):
+                        max_ref_budget = min(max_ref_budget, max(2, rem_budget - 2))
                 bd = BoundaryDiscoveryEngine()
 
                 async def _bd_probe(x_val: float) -> tuple[dict[str, Any], int]:
@@ -527,32 +568,35 @@ class SCAREV3Controller:
                         if ok_ref >= ok_cur:
                             chosen = refined_spec
 
-        # Phase 2C: Spend 1 residual probe if discount rounding remains ambiguous
+        # Phase 2C: Multi-step Decimal rounding & precision discrimination on residual budget
         rem_after = max(0, total_budget - interactions_used)
         if (
-            rem_after > 0
-            and not is_integer
+            not is_integer
             and chosen is not None
             and chosen.rule_kind in {"threshold_discount", "tiered_discount", "percentage_discount"}
-            and chosen.params.get("rate")
         ):
-            rate_f = float(chosen.params["rate"])
-            r_obs = [
-                (
-                    float(o["inputs"][axis_name]),
-                    rate_f,
-                    float(o["output"]["discount"]),
-                )
-                for o in obs_list
-                if isinstance(o.get("inputs"), dict)
-                and axis_name in o["inputs"]
-                and isinstance(o.get("output"), dict)
-                and float(o["output"].get("discount", 0.0)) > 0
-            ]
+            r_obs = _collect_rate_obs(chosen)
             if r_obs:
                 arith = ArithmeticInferenceEngine()
                 ares = arith.evaluate_observations(rate_observations=r_obs)
-                if ares.is_ambiguous and ares.distinguishing_probes:
+                arith_probes = 0
+                base_p = dict(base_inputs or {})
+                while (
+                    ares.is_ambiguous
+                    and ares.distinguishing_probes
+                    and rem_after > 0
+                    and arith_probes < 3
+                ):
+                    p_x = next(
+                        (
+                            c
+                            for c in ares.distinguishing_probes
+                            if canonical_outcome_key({**base_p, axis_name: c}) not in probe_cache
+                        ),
+                        None,
+                    )
+                    if p_x is None:
+                        break
                     trace.append(
                         self.choose_next_strategy(
                             surviving_count=1,
@@ -566,8 +610,6 @@ class SCAREV3Controller:
                             has_multivariate_residual=False,
                         )
                     )
-                    p_x = ares.distinguishing_probes[0]
-                    base_p = dict(base_inputs or {})
                     out_r, st_r = await _tracked_probe(
                         CandidateExperiment(
                             target_endpoint_or_control=rule_target,
@@ -575,22 +617,38 @@ class SCAREV3Controller:
                             estimated_cost=0.5,
                         )
                     )
+                    arith_probes += 1
+                    rem_after = max(0, total_budget - interactions_used)
                     if (
                         int(st_r) < 400
                         and isinstance(out_r, dict)
                         and float(out_r.get("discount", 0.0)) > 0
                     ):
-                        r_obs.append((p_x, rate_f, float(out_r["discount"])))
-                        ares = arith.evaluate_observations(rate_observations=r_obs)
-                    chosen = chosen.model_copy(
-                        update={
-                            "params": {
-                                **chosen.params,
-                                "rounding": ares.inferred_mode,
-                                "precision": ares.inferred_precision,
-                            }
+                        # Resolve rate for tiered vs single-rate rules cleanly
+                        p_rate = float(chosen.params.get("rate") or 0.0)
+                        if p_rate <= 0 and isinstance(chosen.params.get("tiers"), list):
+                            for tr in sorted(
+                                chosen.params["tiers"],
+                                key=lambda item: float(item.get("min_spend", 0.0)),
+                                reverse=True,
+                            ):
+                                if p_x >= float(tr.get("min_spend", 0.0)):
+                                    p_rate = float(tr.get("rate", 0.0))
+                                    break
+                        if p_rate > 0:
+                            r_obs.append((p_x, p_rate, float(out_r["discount"])))
+                            ares = arith.evaluate_observations(rate_observations=r_obs)
+                    else:
+                        break
+                chosen = chosen.model_copy(
+                    update={
+                        "params": {
+                            **chosen.params,
+                            "rounding": ares.inferred_mode,
+                            "precision": ares.inferred_precision,
                         }
-                    )
+                    }
+                )
 
         return SCAREV3Outcome(
             rule_spec=chosen,

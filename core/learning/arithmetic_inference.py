@@ -152,7 +152,7 @@ class ArithmeticInferenceEngine:
             | {max(default_precision, observed_dp)}
         )
 
-        # Restrict precisions first to exact Decimal scale fits
+        # Restrict precisions to exact Decimal scale fits
         surviving: list[ArithmeticHypothesis] = []
         all_nonneg = all(x >= 0 for x, _, _ in rate_observations)
         for prec in prec_candidates:
@@ -201,26 +201,27 @@ class ArithmeticInferenceEngine:
                 distinguishing_probes=[],
             )
 
-        # Prefer lowest observed-matching precision (usually 2 decimals) unless data demands higher
-        min_prec = min(h.precision for h in surviving)
-        at_min_prec = [h for h in surviving if h.precision == min_prec]
+        # Prefer default_precision (usually 2) to prevent trailing-zero collapse to 0/1dp
+        surv_precs = sorted({h.precision for h in surviving})
+        pref_prec = default_precision if default_precision in surv_precs else surv_precs[0]
+        at_pref_prec = [h for h in surviving if h.precision == pref_prec]
         sample_rate = rate_observations[-1][1]
-        base_x = rate_observations[-1][0]
+        base_x = max(float(x) for x, _, _ in rate_observations)
         probes = self.propose_distinguishing_inputs(
-            surviving=at_min_prec,
+            surviving=surviving if len(surv_precs) > 1 else at_pref_prec,
             rate=sample_rate,
             base_x=base_x,
-            precision=min_prec,
+            precision=pref_prec,
         )
         # Prefer standard round_half_even tie-break if multiple remain indistinguishable
         preferred = next(
-            (h for h in at_min_prec if h.rounding_mode == "round_half_even"), at_min_prec[0]
+            (h for h in at_pref_prec if h.rounding_mode == "round_half_even"), at_pref_prec[0]
         )
         return ArithmeticInferenceResult(
-            surviving_modes=at_min_prec,
+            surviving_modes=at_pref_prec,
             inferred_mode=preferred.rounding_mode,
             inferred_precision=preferred.precision,
-            is_ambiguous=bool(probes) and len(at_min_prec) > 1,
+            is_ambiguous=bool(probes) and (len(at_pref_prec) > 1 or len(surv_precs) > 1),
             distinguishing_probes=probes,
         )
 
@@ -232,7 +233,7 @@ class ArithmeticInferenceEngine:
         base_x: float,
         precision: int = 2,
     ) -> list[float]:
-        """Generate Decimal inputs separating surviving rounding conventions."""
+        """Generate Decimal inputs separating surviving rounding conventions and precisions."""
         if len(surviving) <= 1 or rate <= 0:
             return []
 
@@ -241,7 +242,8 @@ class ArithmeticInferenceEngine:
         half = step / Decimal("2")
         sub_step = step / Decimal("4")
 
-        base_prod = (to_decimal(base_x) * rate_d).quantize(Decimal("1"), rounding=ROUND_CEILING)
+        base_dec = to_decimal(round(base_x, 2))
+        base_prod = (base_dec * rate_d).quantize(Decimal("1"), rounding=ROUND_CEILING)
         if base_prod <= 0:
             base_prod = Decimal("1")
         target_raws = [
@@ -252,28 +254,71 @@ class ArithmeticInferenceEngine:
         ]
         candidates: list[float] = []
         for raw_t in target_raws:
-            exact_cand = round(float(raw_t / rate_d), 6)
-            if exact_cand >= base_x and exact_cand not in candidates:
-                candidates.append(exact_cand)
+            q_exact = raw_t / rate_d
+            # Try exact Decimal quotient without truncating below tie boundary
+            for round_q in (ROUND_CEILING, ROUND_HALF_UP):
+                cand_d = q_exact.quantize(Decimal("1e-4"), rounding=round_q)
+                exact_cand = float(cand_d)
+                if exact_cand >= base_x and exact_cand not in candidates:
+                    candidates.append(exact_cand)
 
-        # Add compact 2-decimal grid offsets above base_x so common cent prices are also tried
-        for k in range(1, 25):
-            cx = float(to_decimal(base_x) + (Decimal("0.01") * k))
+        # Scan 2dp cents over $2.50 span + 0.005 half-cent and 0.125 eighth-unit offsets
+        for k in range(1, 250):
+            cx = float(base_dec + (Decimal("0.01") * k))
             if cx not in candidates:
                 candidates.append(cx)
+        for k in range(1, 60):
+            cx = float(base_dec + Decimal("0.005") + (Decimal("0.01") * k))
+            if cx not in candidates:
+                candidates.append(cx)
+        base_int = Decimal(int(base_dec)) + Decimal("1")
+        for m in range(1, 16):
+            cx = float(base_int + (Decimal("0.125") * m))
+            if cx >= base_x and cx not in candidates:
+                candidates.append(cx)
 
-        scored: list[tuple[int, int, float]] = []
+        # Score each candidate by which unordered pairs of surviving hypotheses it splits
+        pairs: list[tuple[int, int]] = [
+            (i, j) for i in range(len(surviving)) for j in range(i + 1, len(surviving))
+        ]
+        cand_rows: list[tuple[int, int, float, frozenset[tuple[int, int]]]] = []
         for cx in candidates:
             raw_p = to_decimal(cx) * rate_d
-            buckets = {
+            preds = [
                 str(quantize_decimal(raw_p, mode=h.rounding_mode, precision=h.precision))
                 for h in surviving
-            }
-            if len(buckets) > 1:
-                is_clean_2dp = 0 if abs(cx - round(cx, 2)) < 1e-9 else 1
-                scored.append((-len(buckets), is_clean_2dp, cx))
-        scored.sort()
-        return [cx for _, _, cx in scored[:5]]
+            ]
+            if len(set(preds)) <= 1:
+                continue
+            split_pairs = frozenset((i, j) for i, j in pairs if preds[i] != preds[j])
+            is_clean_2dp = 0 if abs(cx - round(cx, 2)) < 1e-9 else 1
+            cand_rows.append((len(set(preds)), is_clean_2dp, cx, split_pairs))
+
+        if not cand_rows:
+            return []
+
+        # Greedily select probes covering distinct surviving pairs (separating half_even vs half_up)
+        chosen: list[float] = []
+        uncovered: set[tuple[int, int]] = set(pairs)
+        remaining = list(cand_rows)
+        while remaining and len(chosen) < 8:
+            remaining.sort(
+                key=lambda row: (
+                    -len(row[3] & uncovered),
+                    -row[0],
+                    row[1],
+                    row[2],
+                )
+            )
+            best = remaining.pop(0)
+            chosen.append(best[2])
+            newly_covered = best[3] & uncovered
+            if newly_covered:
+                uncovered -= newly_covered
+            if not uncovered:
+                # Reset uncovered so extra probes still diversify pairwise coverage
+                uncovered = set(pairs)
+        return chosen
 
 
 def evaluate_piecewise_arithmetic(
