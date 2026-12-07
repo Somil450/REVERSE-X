@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity,
   Brain,
@@ -41,6 +41,8 @@ export default function App() {
   const [fileContent, setFileContent] = useState<string>("");
   const [liveFeed, setLiveFeed] = useState<string[]>([]);
   const [launchingProjectId, setLaunchingProjectId] = useState<string | null>(null);
+  const selectedFileRef = useRef<string | null>(null);
+  selectedFileRef.current = selectedFile;
 
   // New Project form
   const [name, setName] = useState("");
@@ -73,19 +75,9 @@ export default function App() {
     }
   }, [selectedJobId]);
 
-  const loadWorkspace = useCallback(async (jobId: string) => {
-    const res = await fetch(`${API_BASE}/api/v1/jobs/${jobId}/workspace`);
-    if (res.ok) {
-      const data: JobWorkspace = await res.json();
-      setWorkspace(data);
-      if (data.generated_files.length > 0 && !selectedFile) {
-        void loadFile(jobId, data.generated_files[0]);
-      }
-    }
-  }, [selectedFile]);
-
-  async function loadFile(jobId: string, path: string) {
+  const loadFile = useCallback(async (jobId: string, path: string) => {
     setSelectedFile(path);
+    selectedFileRef.current = path;
     const res = await fetch(
       `${API_BASE}/api/v1/jobs/${jobId}/files?path=${encodeURIComponent(path)}`
     );
@@ -93,7 +85,23 @@ export default function App() {
       const data = await res.json();
       setFileContent(data.content ?? "");
     }
-  }
+  }, []);
+
+  const loadWorkspace = useCallback(
+    async (jobId: string) => {
+      const res = await fetch(`${API_BASE}/api/v1/jobs/${jobId}/workspace`);
+      if (res.ok) {
+        const data: JobWorkspace = await res.json();
+        setWorkspace(data);
+        const curFile = selectedFileRef.current;
+        const stillValid = curFile && data.generated_files.includes(curFile);
+        if (data.generated_files.length > 0 && !stillValid) {
+          void loadFile(jobId, data.generated_files[0]);
+        }
+      }
+    },
+    [loadFile]
+  );
 
   useEffect(() => {
     void loadCore();
@@ -118,6 +126,7 @@ export default function App() {
   useEffect(() => {
     if (!selectedJobId) return;
     setSelectedFile(null);
+    selectedFileRef.current = null;
     setFileContent("");
     void loadWorkspace(selectedJobId);
 
