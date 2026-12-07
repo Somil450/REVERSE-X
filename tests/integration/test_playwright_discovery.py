@@ -157,3 +157,43 @@ async def test_playwright_discovers_spa_client_routes_and_react_markers(spa_url:
     assert "/orders" in routes
     assert any(e.edge_kind == "client_route" for e in result.edges)
     assert any(t.name == "React" for t in result.technologies)
+
+
+async def test_playwright_snapshot_handles_restricted_storage_security_error() -> None:
+    restricted_routes = {
+        "/": """<!doctype html><html><head><title>Strict Storage</title></head><body>
+          <h1>Restricted Document</h1>
+          <button id="ok-btn" type="button">Continue</button>
+          <script>
+            Object.defineProperty(window, 'localStorage', {
+              get() {
+                throw new DOMException(
+                  "Access is denied for localStorage.",
+                  'SecurityError'
+                );
+              }
+            });
+            Object.defineProperty(window, 'sessionStorage', {
+              get() {
+                throw new DOMException(
+                  "Access is denied for sessionStorage.",
+                  'SecurityError'
+                );
+              }
+            });
+          </script>
+        </body></html>"""
+    }
+    for url in _start_test_server(restricted_routes):
+        policy = SecurityPolicyEngine(
+            ScopePolicy(allowed_domains=["127.0.0.1"], allow_local_benchmark=True, max_pages=5)
+        )
+        driver = PlaywrightBrowserDriver(policy, headless=True)
+        await driver.start()
+        try:
+            snap = await driver.navigate(url)
+            assert snap.title == "Strict Storage"
+            assert any(c.text == "Continue" for c in snap.controls)
+            assert all(s.storage_type == "cookie" for s in snap.storage_metadata)
+        finally:
+            await driver.stop()

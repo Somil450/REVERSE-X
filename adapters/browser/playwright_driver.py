@@ -214,29 +214,34 @@ class PlaywrightBrowserDriver:
             ("desktop", 1280, 800),
             ("mobile", 390, 844),
         )
-        for name, width, height in viewports:
-            await page.set_viewport_size({"width": width, "height": height})
-            metrics = await page.evaluate(
-                """() => ({
-                    scrollWidth: document.documentElement.scrollWidth,
-                    visibleControls: Array.from(document.querySelectorAll('a,button,input,select'))
-                        .filter(el => {
-                            const r = el.getBoundingClientRect();
-                            return r.width > 0 && r.height > 0;
-                        }).length
-                })"""
-            )
-            checks.append(
-                ResponsiveLayoutCheck(
-                    viewport_name=name,
-                    width=width,
-                    height=height,
-                    scroll_width=int(metrics["scrollWidth"]),
-                    has_horizontal_overflow=int(metrics["scrollWidth"]) > width,
-                    visible_controls_count=int(metrics["visibleControls"]),
+        try:
+            for name, width, height in viewports:
+                await page.set_viewport_size({"width": width, "height": height})
+                metrics = await page.evaluate(
+                    """() => ({
+                        scrollWidth: document.documentElement
+                            ? document.documentElement.scrollWidth
+                            : window.innerWidth,
+                        visibleControls: Array.from(
+                            document.querySelectorAll('a,button,input,select')
+                        ).filter(el => {
+                                const r = el.getBoundingClientRect();
+                                return r.width > 0 && r.height > 0;
+                            }).length
+                    })"""
                 )
-            )
-        await page.set_viewport_size(original_viewport)
+                checks.append(
+                    ResponsiveLayoutCheck(
+                        viewport_name=name,
+                        width=width,
+                        height=height,
+                        scroll_width=int(metrics["scrollWidth"]),
+                        has_horizontal_overflow=int(metrics["scrollWidth"]) > width,
+                        visible_controls_count=int(metrics["visibleControls"]),
+                    )
+                )
+        finally:
+            await page.set_viewport_size(original_viewport)
         return checks
 
     async def evaluate_readonly(self, expression: str) -> Any:
@@ -246,7 +251,19 @@ class PlaywrightBrowserDriver:
     async def snapshot(self) -> PageSnapshot:
         """Extract DOM controls, forms, ARIA summary, technologies, and redacted storage."""
         page = self._require_page()
-        raw = await page.evaluate(_DOM_EXTRACTION_JS)
+        raw: dict[str, Any] | None = None
+        for attempt in range(3):
+            try:
+                raw = await page.evaluate(_DOM_EXTRACTION_JS)
+                break
+            except Exception as exc:
+                msg = str(exc)
+                transient = "Execution context was destroyed" in msg or "Cannot find context" in msg
+                if transient and attempt < 2:
+                    await page.wait_for_timeout(200)
+                    continue
+                raise
+        assert raw is not None
         url = page.url
         parsed = urlparse(url)
         route_path = parsed.path or "/"
@@ -291,7 +308,11 @@ class PlaywrightBrowserDriver:
         # Redacted cookies and browser storage metadata
         storage_meta: list[StorageKeyMetadata] = []
         if self._context is not None:
-            for cookie in await self._context.cookies([url]):
+            try:
+                cookies = await self._context.cookies([url])
+            except Exception:
+                cookies = []
+            for cookie in cookies:
                 storage_meta.append(
                     StorageKeyMetadata(
                         storage_type="cookie",
