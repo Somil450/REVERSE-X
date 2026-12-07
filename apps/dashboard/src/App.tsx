@@ -40,6 +40,7 @@ export default function App() {
   const [selectedFile, setSelectedFile] = useState<string | null>(null);
   const [fileContent, setFileContent] = useState<string>("");
   const [liveFeed, setLiveFeed] = useState<string[]>([]);
+  const [launchingProjectId, setLaunchingProjectId] = useState<string | null>(null);
 
   // New Project form
   const [name, setName] = useState("");
@@ -99,7 +100,25 @@ export default function App() {
   }, [loadCore]);
 
   useEffect(() => {
+    const hasActiveJob = jobs.some((j) =>
+      ["CREATED", "VALIDATING", "EXPLORING", "LEARNING", "RECONSTRUCTING", "VERIFYING"].includes(
+        j.status
+      )
+    );
+    if (!hasActiveJob) return;
+    const timer = window.setInterval(() => {
+      void loadCore();
+      if (selectedJobId) {
+        void loadWorkspace(selectedJobId);
+      }
+    }, 1500);
+    return () => window.clearInterval(timer);
+  }, [jobs, selectedJobId, loadCore, loadWorkspace]);
+
+  useEffect(() => {
     if (!selectedJobId) return;
+    setSelectedFile(null);
+    setFileContent("");
     void loadWorkspace(selectedJobId);
 
     const wsProto = window.location.protocol === "https:" ? "wss:" : "ws:";
@@ -141,21 +160,31 @@ export default function App() {
 
   async function handleCreateAndRunJob(projectId: string) {
     setError(null);
-    const createRes = await fetch(`${API_BASE}/api/v1/jobs`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ project_id: projectId, auto_start: false }),
-    });
-    if (!createRes.ok) {
-      const data = await createRes.json().catch(() => ({}));
-      setError(data.message ?? "Failed to create job");
-      return;
+    setLaunchingProjectId(projectId);
+    try {
+      const createRes = await fetch(`${API_BASE}/api/v1/jobs`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ project_id: projectId, auto_start: false }),
+      });
+      if (!createRes.ok) {
+        const data = await createRes.json().catch(() => ({}));
+        setError(data.message ?? "Failed to create job");
+        return;
+      }
+      const job: AnalysisJob = await createRes.json();
+      setSelectedJobId(job.id);
+      const runRes = await fetch(`${API_BASE}/api/v1/jobs/${job.id}/run`, { method: "POST" });
+      if (!runRes.ok) {
+        const data = await runRes.json().catch(() => ({}));
+        setError(data.detail ?? data.message ?? "Failed to start job execution");
+      }
+      await new Promise((resolve) => window.setTimeout(resolve, 250));
+      await loadCore();
+      await loadWorkspace(job.id);
+    } finally {
+      setLaunchingProjectId(null);
     }
-    const job: AnalysisJob = await createRes.json();
-    setSelectedJobId(job.id);
-    await fetch(`${API_BASE}/api/v1/jobs/${job.id}/run`, { method: "POST" });
-    await loadCore();
-    await loadWorkspace(job.id);
   }
 
   async function handleJobControl(jobId: string, action: "pause" | "cancel" | "run") {
@@ -320,10 +349,11 @@ export default function App() {
                       </div>
                       <button
                         onClick={() => void handleCreateAndRunJob(p.id)}
-                        className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25"
+                        disabled={launchingProjectId === p.id}
+                        className="inline-flex items-center gap-1.5 rounded-md bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-300 hover:bg-cyan-500/25 disabled:opacity-50"
                       >
                         <Play className="h-3.5 w-3.5" />
-                        Run Analysis
+                        {launchingProjectId === p.id ? "Starting..." : "Run Analysis"}
                       </button>
                     </div>
                   ))}
@@ -359,6 +389,18 @@ export default function App() {
                         <span className="rounded-full border border-slate-700 px-2.5 py-0.5 font-mono text-cyan-300">
                           {j.status}
                         </span>
+                        {(j.status === "CREATED" || j.status === "PAUSED") && (
+                          <button
+                            onClick={(ev) => {
+                              ev.stopPropagation();
+                              void handleJobControl(j.id, "run");
+                            }}
+                            title="Run"
+                            className="rounded p-1 text-emerald-400 hover:bg-slate-800"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                          </button>
+                        )}
                         <button
                           onClick={(ev) => {
                             ev.stopPropagation();
