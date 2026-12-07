@@ -10,9 +10,17 @@ export interface ScopePolicy {
   allowed_methods: string[];
   allow_local_benchmark: boolean;
   require_approval_for_destructive: boolean;
+  exploration_mode?: "quick_scan" | "deep_scan" | "maximum_coverage";
+  crawl_strategy?: "bfs" | "dfs" | "priority";
   max_pages: number;
   max_actions: number;
+  max_depth?: number;
+  max_requests?: number;
+  max_duration_sec?: number;
+  max_memory_mb?: number;
+  worker_concurrency?: number;
   max_experiments: number;
+  max_experiment_cost?: number;
 }
 
 export interface Project {
@@ -127,18 +135,112 @@ export interface SCAREResult {
   }>;
 }
 
+export interface DiscoveredOrigin {
+  origin: string;
+  host: string;
+  sample_urls: string[];
+  source_pages: string[];
+  relationship: string;
+  category:
+    | "internal_service"
+    | "related_website"
+    | "external_dependency"
+    | "cdn"
+    | "analytics_service"
+    | "unknown_origin";
+  authorized: boolean;
+  approval_status: "authorized" | "pending_approval" | "rejected" | "blocked_policy";
+  request_count: number;
+}
+
+export interface FrontierEntry {
+  url: string;
+  canonical_url: string;
+  route_pattern: string;
+  depth: number;
+  priority: number;
+  source_url: string;
+  discovery_kind: string;
+  status: string;
+}
+
+export interface PageFailureRecord {
+  url: string;
+  source_url: string;
+  category: string;
+  status_code: number | null;
+  message: string;
+  retryable: boolean;
+  occurred_at: string;
+}
+
+export interface ExplorationTelemetry {
+  mode: "quick_scan" | "deep_scan" | "maximum_coverage";
+  strategy: "bfs" | "dfs" | "priority";
+  discovered_urls_count: number;
+  pages_explored_count: number;
+  pending_queue_count: number;
+  failed_pages_count: number;
+  max_depth_reached: number;
+  unique_states_count: number;
+  unique_route_patterns_count: number;
+  interactive_elements_count: number;
+  actions_executed_count: number;
+  requests_count: number;
+  elapsed_seconds: number;
+  memory_mb: number;
+  worker_concurrency: number;
+  experiment_cost: number;
+  stop_reason: string;
+}
+
+export interface ApplicationGraphNode {
+  node_id: string;
+  node_type: string;
+  label: string;
+  epistemic_status: "observed" | "inferred" | "unresolved";
+  evidence_refs: string[];
+  metadata: Record<string, unknown>;
+}
+
+export interface ApplicationGraphEdge {
+  edge_id: string;
+  source_id: string;
+  target_id: string;
+  relationship: string;
+  epistemic_status: "observed" | "inferred" | "unresolved";
+  evidence_refs: string[];
+}
+
+export interface ApplicationRelationshipGraph {
+  target_url: string;
+  nodes: ApplicationGraphNode[];
+  edges: ApplicationGraphEdge[];
+}
+
 export interface JobWorkspace {
   job_id: string;
   job: AnalysisJob;
   discovery: {
+    target_url?: string;
+    strategy?: string;
     pages_visited: number;
+    actions_attempted?: number;
     unique_state_hashes: string[];
+    skipped_out_of_scope?: string[];
+    frontier?: FrontierEntry[];
+    pending_frontier?: FrontierEntry[];
+    discovered_origins?: DiscoveredOrigin[];
+    failed_pages?: PageFailureRecord[];
+    route_patterns?: Record<string, number>;
+    telemetry?: ExplorationTelemetry | null;
     technologies: Array<{ name: string; confidence: string; score: number; evidence: string[] }>;
     pages: Array<{
       url: string;
       route_path: string;
       title: string;
       state_hash: string;
+      http_status?: number | null;
       controls: Array<{
         control_id: string;
         kind: string;
@@ -148,6 +250,7 @@ export interface JobWorkspace {
       }>;
     }>;
   } | null;
+  application_graph?: ApplicationRelationshipGraph | null;
   actions: Array<{
     action_id: string;
     action_type: string;

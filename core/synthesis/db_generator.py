@@ -98,13 +98,15 @@ class SQLAlchemyPersistenceGenerator:
 
 import os
 from collections.abc import Iterator
+from pathlib import Path
 
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from models import Base
 
-DATABASE_URL = os.getenv("DATABASE_URL", "sqlite:///./reconstructed_app.db")
+_DEFAULT_DB_PATH = (Path(__file__).resolve().parent / "reconstructed_app.db").as_posix()
+DATABASE_URL = os.getenv("DATABASE_URL", f"sqlite:///{_DEFAULT_DB_PATH}")
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 
 engine = create_engine(DATABASE_URL, future=True, connect_args=connect_args)

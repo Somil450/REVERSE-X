@@ -2,7 +2,7 @@
 
 from datetime import UTC, datetime
 from enum import StrEnum
-from typing import Any
+from typing import Any, Literal
 from urllib.parse import urlparse
 from uuid import uuid4
 
@@ -51,9 +51,19 @@ class ScopePolicy(BaseModel):
     blocked_path_patterns: list[str] = Field(default_factory=lambda: ["/__bench/"])
     allow_local_benchmark: bool = False
     require_approval_for_destructive: bool = True
-    max_pages: int = Field(default=25, ge=1, le=500)
-    max_actions: int = Field(default=100, ge=1, le=5000)
+    exploration_mode: Literal["quick_scan", "deep_scan", "maximum_coverage"] = "deep_scan"
+    crawl_strategy: Literal["bfs", "dfs", "priority"] = "priority"
+    max_pages: int = Field(default=50, ge=1, le=5000)
+    max_actions: int = Field(default=150, ge=1, le=20000)
+    max_depth: int = Field(default=5, ge=0, le=25)
+    max_requests: int = Field(default=1500, ge=1, le=50000)
+    max_duration_sec: int = Field(default=300, ge=5, le=7200)
+    max_memory_mb: int = Field(default=2048, ge=128, le=16384)
+    worker_concurrency: int = Field(default=2, ge=1, le=16)
     max_experiments: int = Field(default=40, ge=1, le=1000)
+    max_experiment_cost: float = Field(default=100.0, ge=1.0, le=10000.0)
+    max_scroll_steps: int = Field(default=3, ge=0, le=20)
+    max_per_route_pattern: int = Field(default=8, ge=1, le=1000)
     max_llm_tokens: int = Field(default=100000, ge=0, le=10_000_000)
     max_repair_iterations: int = Field(default=5, ge=0, le=50)
 
@@ -61,6 +71,13 @@ class ScopePolicy(BaseModel):
     @classmethod
     def normalize_methods(cls, methods: list[str]) -> list[str]:
         return [m.upper().strip() for m in methods if m.strip()]
+
+
+class AuthorizeOriginsRequest(BaseModel):
+    """Payload approving one or more discovered origins and optionally resuming exploration."""
+
+    origins: list[str] = Field(..., min_length=1)
+    resume: bool = True
 
 
 class ProjectBase(BaseModel):

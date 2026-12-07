@@ -41,12 +41,25 @@
     const tag = el.tagName.toLowerCase();
     const role = (el.getAttribute('role') || '').toLowerCase();
     const type = (el.getAttribute('type') || '').toLowerCase();
+    const toggle = (
+      el.getAttribute('data-bs-toggle') ||
+      el.getAttribute('data-toggle') ||
+      ''
+    ).toLowerCase();
     if (tag === 'dialog' || role === 'dialog') return 'dialog';
+    if (role === 'tab' || toggle === 'tab') return 'tab';
+    if (role === 'menuitem') return 'menu_item';
     if (role === 'switch') return 'switch';
     if (role === 'slider' || (tag === 'input' && type === 'range')) return 'slider';
     if (tag === 'select' || role === 'combobox' || role === 'listbox') return 'dropdown';
     if ((tag === 'input' && type === 'checkbox') || role === 'checkbox') return 'checkbox';
     if ((tag === 'input' && type === 'radio') || role === 'radio') return 'radio';
+    if (
+      (tag === 'input' && type === 'search') ||
+      role === 'searchbox'
+    ) {
+      return 'search';
+    }
     if (tag === 'a' && el.hasAttribute('href')) return 'link';
     if (
       tag === 'button' ||
@@ -60,6 +73,18 @@
     return 'other';
   }
 
+  function detectZone(el) {
+    if (el.closest('dialog, [role="dialog"]')) return 'dialog';
+    if (el.closest('nav, [role="navigation"]')) return 'nav';
+    if (el.closest('footer, [role="contentinfo"]')) return 'footer';
+    const rel = (el.getAttribute('rel') || '').toLowerCase();
+    const aria = (el.getAttribute('aria-label') || '').toLowerCase();
+    if (rel === 'next' || rel === 'prev' || /\b(next|previous|page)\b/.test(aria)) {
+      return 'pagination';
+    }
+    return 'main';
+  }
+
   const selectorQuery = [
     'a[href]',
     'button',
@@ -68,12 +93,18 @@
     'textarea',
     'dialog',
     '[role="button"]',
+    '[role="tab"]',
+    '[role="menuitem"]',
     '[role="switch"]',
     '[role="slider"]',
+    '[role="searchbox"]',
     '[role="combobox"]',
+    '[role="listbox"]',
     '[role="checkbox"]',
     '[role="radio"]',
     '[role="dialog"]',
+    '[data-toggle="tab"]',
+    '[data-bs-toggle="tab"]',
   ].join(',');
 
   const elements = Array.from(document.querySelectorAll(selectorQuery));
@@ -135,6 +166,7 @@
         attrs[attr.name] = attr.value;
       }
     }
+    attrs.zone = detectZone(el);
 
     let checked = null;
     if (kind === 'checkbox' || kind === 'radio') checked = Boolean(el.checked);
@@ -287,11 +319,20 @@
     hasNextData = Boolean(window.__NEXT_DATA__);
   } catch (_) {}
 
+  const structureTokens = Array.from(allNodes)
+    .slice(0, 120)
+    .map((el) => {
+      const t = el.tagName ? el.tagName.toLowerCase() : 'node';
+      const r = el.getAttribute ? el.getAttribute('role') || '' : '';
+      return `${t}:${r}:${el.children ? el.children.length : 0}`;
+    });
+
   return {
     title: document.title || '',
     html_snippet: htmlSnippet,
     dom_depth: document.body ? maxDepth(document.body, 1) : 1,
     dom_node_count: allNodes.length,
+    structure_tokens: structureTokens,
     text_excerpt: textExcerpt,
     controls,
     forms,

@@ -12,6 +12,7 @@ from langgraph.graph import END, START, StateGraph
 from core.behavior.inference_engine import BehavioralInferenceEngine
 from core.browser.interaction_engine import InteractionEngine
 from core.discovery.crawler import DiscoveryEngine
+from core.discovery.relationship_graph import build_application_relationship_graph
 from core.domain.behavior import BehavioralIR
 from core.domain.discovery import DiscoveryConfig, DiscoveryResult
 from core.domain.evidence import EvidenceKind
@@ -85,11 +86,15 @@ class ReverseXGraphState(TypedDict, total=False):
 
     # Discovery & interaction
     discovery_result: dict[str, Any] | None
+    resume_discovery: dict[str, Any] | None
+    extra_authorized_hosts: list[str]
+    paused: bool
     semantic_summary: dict[str, Any]
     planned_actions: list[dict[str, Any]]
     pending_action: dict[str, Any] | None
     action_records: list[dict[str, Any]]
     network_report: dict[str, Any] | None
+    application_graph: dict[str, Any] | None
 
     # Learning & SCARE
     behavioral_ir: dict[str, Any] | None
@@ -128,6 +133,9 @@ class ReverseXWorkflowRunner:
         generated_root: Path | None = None,
         artifacts_root: Path | None = None,
         verify_traces: list[DifferentialTrace] | None = None,
+        control_signal_cb: Callable[[str], Awaitable[Literal["continue", "pause", "cancel"]]]
+        | None = None,
+        discovery_progress_cb: Callable[[str, DiscoveryResult], Awaitable[None]] | None = None,
     ) -> None:
         self._browser_factory = browser_factory
         self._llm = llm_provider
@@ -141,6 +149,8 @@ class ReverseXWorkflowRunner:
         self._generated_root = generated_root
         self._artifacts_root = artifacts_root
         self._verify_traces = verify_traces
+        self._control_signal_cb = control_signal_cb
+        self._discovery_progress_cb = discovery_progress_cb
         self._checkpointer = MemorySaver()
         self._runtime_cache: dict[str, dict[str, Any]] = {}
 
@@ -235,7 +245,9 @@ class ReverseXWorkflowRunner:
     async def run(self, initial_state: ReverseXGraphState, *, thread_id: str) -> ReverseXGraphState:
         """Execute the compiled workflow graph with durable checkpointing."""
         graph = self.build_graph()
-        config = {"configurable": {"thread_id": thread_id}, "recursion_limit": 120}
+        policy_cfg = ScopePolicy.model_validate(initial_state.get("scope_policy") or {})
+        rec_limit = max(150, policy_cfg.max_actions * 3 + 80)
+        config = {"configurable": {"thread_id": thread_id}, "recursion_limit": rec_limit}
         try:
             final_state = await graph.ainvoke(initial_state, config=config)
             return final_state  # type: ignore[no-any-return]
@@ -330,20 +342,59 @@ class ReverseXWorkflowRunner:
             }
 
         cfg = DiscoveryConfig(
-            max_pages=min(policy.policy.max_pages, 50),
-            max_actions=min(policy.policy.max_actions, 150),
+            mode=policy.policy.exploration_mode,
+            strategy=policy.policy.crawl_strategy,
+            max_depth=policy.policy.max_depth,
+            max_pages=policy.policy.max_pages,
+            max_actions=policy.policy.max_actions,
+            max_requests=policy.policy.max_requests,
+            max_duration_sec=policy.policy.max_duration_sec,
+            max_memory_mb=policy.policy.max_memory_mb,
+            worker_concurrency=policy.policy.worker_concurrency,
+            max_scroll_steps=policy.policy.max_scroll_steps,
+            max_per_route_pattern=policy.policy.max_per_route_pattern,
             check_responsive=False,
         )
         discovery = DiscoveryEngine(browser, policy, cfg)
-        result = await discovery.discover(state["target_url"])
+        resume_raw = state.get("resume_discovery")
+        resume_res = DiscoveryResult.model_validate(resume_raw) if resume_raw else None
+        job_id = state["job_id"]
+
+        async def _ctrl_check() -> Literal["continue", "pause", "cancel"]:
+            if self._control_signal_cb is not None:
+                return await self._control_signal_cb(job_id)
+            return "continue"
+
+        async def _on_prog(res: DiscoveryResult) -> None:
+            if self._discovery_progress_cb is not None:
+                await self._discovery_progress_cb(job_id, res)
+
+        result = await discovery.discover(
+            state["target_url"],
+            resume_from=resume_res,
+            control_check=_ctrl_check,
+            progress_callback=_on_prog,
+            extra_authorized_hosts=list(state.get("extra_authorized_hosts", [])),
+        )
+        stop_reason = result.telemetry.stop_reason if result.telemetry else "completed"
         self._evidence.record(
             job_id=state["job_id"],
             kind=EvidenceKind.APPLICATION_STATE,
             epistemic_status=EpistemicStatus.OBSERVED,
             source_ref=f"discovery://{state['target_url']}",
-            data={"pages_visited": result.pages_visited, "states": result.unique_state_hashes},
+            data={
+                "pages_visited": result.pages_visited,
+                "states": result.unique_state_hashes,
+                "origins": len(result.discovered_origins),
+                "failed_pages": len(result.failed_pages),
+            },
         )
-        return {**cp, "discovery_result": result.model_dump(mode="json")}
+        return {
+            **cp,
+            "discovery_result": result.model_dump(mode="json"),
+            "paused": stop_reason == "paused",
+            "cancelled": stop_reason == "cancelled",
+        }
 
     async def _node_semantic_analysis(self, state: ReverseXGraphState) -> dict[str, Any]:
         cp = await self._checkpoint(state, "semantic_analysis")
@@ -367,6 +418,8 @@ class ReverseXWorkflowRunner:
 
     async def _node_action_planning(self, state: ReverseXGraphState) -> dict[str, Any]:
         cp = await self._checkpoint(state, "action_planning")
+        if state.get("paused") or state.get("cancelled"):
+            return {**cp, "pending_action": None}
         ctx = await self._ensure_runtime(state)
         interactor: InteractionEngine | None = ctx["interactor"]
         planned = list(state.get("planned_actions", []))
@@ -407,6 +460,31 @@ class ReverseXWorkflowRunner:
                 "review_reason": "cancelled",
                 "job_status": JobStatus.CANCELLED.value,
             }
+        if state.get("paused"):
+            return {
+                **cp,
+                "requires_human_review": True,
+                "review_reason": "paused",
+                "job_status": JobStatus.PAUSED.value,
+            }
+        if self._control_signal_cb is not None:
+            sig = await self._control_signal_cb(state["job_id"])
+            if sig == "cancel":
+                return {
+                    **cp,
+                    "cancelled": True,
+                    "requires_human_review": True,
+                    "review_reason": "cancelled",
+                    "job_status": JobStatus.CANCELLED.value,
+                }
+            if sig == "pause":
+                return {
+                    **cp,
+                    "paused": True,
+                    "requires_human_review": True,
+                    "review_reason": "paused",
+                    "job_status": JobStatus.PAUSED.value,
+                }
 
         if phase == "exploration":
             pending = state.get("pending_action")
@@ -455,12 +533,25 @@ class ReverseXWorkflowRunner:
             if interactor is not None and pending is not None:
                 cmd = ActionCommand.model_validate(pending)
                 nav_url = cmd.page_url or state["target_url"]
-                cur_snap = await ctx["browser"].snapshot()
-                if int(state.get("actions_executed", 0)) == 0 or (
-                    cmd.page_url and cur_snap.url.split("#")[0] != cmd.page_url.split("#")[0]
-                ):
-                    await ctx["browser"].navigate(nav_url)
-                rec = await interactor.execute_command(cmd)
+                try:
+                    cur_snap = await ctx["browser"].snapshot()
+                    if int(state.get("actions_executed", 0)) == 0 or (
+                        cmd.page_url and cur_snap.url.split("#")[0] != cmd.page_url.split("#")[0]
+                    ):
+                        await ctx["browser"].navigate(nav_url)
+                    rec = await interactor.execute_command(cmd)
+                except Exception as exc:
+                    from core.domain.interaction import StateSummary
+
+                    rec = ActionRecord(
+                        action_id=cmd.action_id,
+                        element_identifier=cmd.selector,
+                        action_type=cmd.action_type,
+                        input_value=cmd.input_value,
+                        initial_state=StateSummary(url=nav_url, route_path="/", state_hash=""),
+                        execution_outcome="failed",
+                        error_message=str(exc)[:300],
+                    )
                 records.append(rec.model_dump(mode="json"))
                 return {
                     **cp,
@@ -1475,12 +1566,29 @@ class ReverseXWorkflowRunner:
                 bundle = self._default_exporter().reconstruct_and_export(
                     ir=ir, discovery=disc, network_report=net_report
                 )
+        app_graph = build_application_relationship_graph(
+            target_url=state["target_url"],
+            discovery=DiscoveryResult.model_validate(
+                state.get("discovery_result")
+                or {"target_url": state["target_url"], "strategy": "priority"}
+            ),
+            actions=[ActionRecord.model_validate(a) for a in state.get("action_records", [])],
+            network_report=NetworkIntelligenceReport.model_validate(
+                state.get("network_report") or {}
+            ),
+            behavioral_ir=ir,
+        )
         final_status = (
             JobStatus.NEEDS_REVIEW.value
             if state.get("requires_human_review")
             else JobStatus.COMPLETED.value
         )
-        return {**cp, "job_status": final_status, "export_bundle": bundle}
+        return {
+            **cp,
+            "job_status": final_status,
+            "export_bundle": bundle,
+            "application_graph": app_graph.model_dump(mode="json"),
+        }
 
     # --- Conditional Routers ---
 

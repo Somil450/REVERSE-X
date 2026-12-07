@@ -21,7 +21,7 @@ from playwright.async_api import (
     Response as PWResponse,
 )
 
-from core.discovery.state_hasher import compute_state_hash
+from core.discovery.state_hasher import compute_dom_structure_hash, compute_state_hash
 from core.discovery.tech_detector import detect_technologies
 from core.domain.discovery import (
     ControlKind,
@@ -40,6 +40,7 @@ logger = get_logger(__name__)
 _DOM_EXTRACTION_JS = Path(__file__).with_name("dom_extract.js").read_text(encoding="utf-8")
 
 NetworkHook = Callable[[dict[str, Any]], Awaitable[None]]
+OriginHook = Callable[[str, str, str, bool], Awaitable[None]]
 
 
 class PlaywrightBrowserDriver:
@@ -51,16 +52,21 @@ class PlaywrightBrowserDriver:
         *,
         headless: bool = True,
         on_network_event: NetworkHook | None = None,
+        on_origin_observed: OriginHook | None = None,
     ) -> None:
         self._policy = policy_engine
         self._headless = headless
         self._on_network_event = on_network_event
+        self._on_origin_observed = on_origin_observed
         self._playwright: Playwright | None = None
         self._browser: Browser | None = None
         self._context: BrowserContext | None = None
         self._page: Page | None = None
         self._cdp: CDPSession | None = None
         self._pending_requests: dict[int, dict[str, Any]] = {}
+        self._last_http_status: int | None = None
+        self._last_redirected_from: str | None = None
+        self._request_count: int = 0
 
     async def start(self) -> None:
         """Start Playwright Chromium browser and attach CDP & policy route interception."""
@@ -88,16 +94,38 @@ class PlaywrightBrowserDriver:
         self._page = None
         self._cdp = None
 
+    @property
+    def request_count(self) -> int:
+        return self._request_count
+
+    def set_origin_hook(self, hook: OriginHook | None) -> None:
+        """Attach or update callback invoked when subresources/redirects observe an origin."""
+        self._on_origin_observed = hook
+
     async def _handle_route(self, route: Route) -> None:
         url = route.request.url
         if url.startswith("data:") or url.startswith("blob:"):
             await route.continue_()
             return
+        self._request_count += 1
+        rtype = route.request.resource_type
+        rel = (
+            "api_backend"
+            if rtype in {"xhr", "fetch"}
+            else f"{rtype}_asset"
+            if rtype in {"script", "stylesheet"}
+            else "navigation_request"
+        )
+        source_url = self._page.url if self._page is not None else ""
         try:
             self._policy.validate_url(url)
             self._policy.validate_http_method(route.request.method)
+            if self._on_origin_observed is not None:
+                await self._on_origin_observed(url, source_url, rel, True)
             await route.continue_()
         except PolicyViolationError as exc:
+            if self._on_origin_observed is not None:
+                await self._on_origin_observed(url, source_url, rel, False)
             logger.warning("playwright_blocked_request", url=url, reason=exc.message)
             await route.abort("blockedbyclient")
 
@@ -142,18 +170,51 @@ class PlaywrightBrowserDriver:
             raise RuntimeError("PlaywrightBrowserDriver has not been started")
         return self._page
 
+    async def _validate_current_page_origin(self, source_url: str) -> None:
+        page = self._require_page()
+        final_url = page.url
+        if final_url and not final_url.startswith(("about:", "chrome-error:")):
+            try:
+                self._policy.validate_url(final_url)
+            except PolicyViolationError:
+                if self._on_origin_observed is not None:
+                    await self._on_origin_observed(final_url, source_url, "redirect_target", False)
+                raise
+
     async def navigate(self, url: str, *, timeout_ms: int = 15000) -> PageSnapshot:
         """Navigate safely to an authorized URL and capture a full PageSnapshot."""
         validated = self._policy.validate_url(url)
         page = self._require_page()
-        await page.goto(validated, wait_until="domcontentloaded", timeout=timeout_ms)
+        resp = await page.goto(validated, wait_until="domcontentloaded", timeout=timeout_ms)
         await page.wait_for_timeout(150)
+        self._last_http_status = resp.status if resp is not None else None
+        final_url = page.url
+        self._last_redirected_from = validated if final_url != validated else None
+        await self._validate_current_page_origin(validated)
+        return await self.snapshot()
+
+    async def scroll_page(self, *, steps: int = 1, wait_ms: int = 250) -> PageSnapshot:
+        """Scroll downward in bounded steps to trigger lazy loading / infinite scroll."""
+        page = self._require_page()
+        for _ in range(max(1, steps)):
+            prev_h = await page.evaluate(
+                "() => document.documentElement ? document.documentElement.scrollHeight : 0"
+            )
+            await page.evaluate("() => window.scrollBy(0, Math.max(window.innerHeight, 600))")
+            await page.wait_for_timeout(wait_ms)
+            new_h = await page.evaluate(
+                "() => document.documentElement ? document.documentElement.scrollHeight : 0"
+            )
+            if new_h == prev_h:
+                break
         return await self.snapshot()
 
     async def click_selector(self, selector: str, *, timeout_ms: int = 5000) -> PageSnapshot:
         page = self._require_page()
+        before_url = page.url
         await page.locator(selector).first.click(timeout=timeout_ms)
         await page.wait_for_timeout(150)
+        await self._validate_current_page_origin(before_url)
         return await self.snapshot()
 
     async def fill_selector(
@@ -168,8 +229,10 @@ class PlaywrightBrowserDriver:
         self, selector: str, value: str, *, timeout_ms: int = 5000
     ) -> PageSnapshot:
         page = self._require_page()
+        before_url = page.url
         await page.locator(selector).first.select_option(value, timeout=timeout_ms)
         await page.wait_for_timeout(100)
+        await self._validate_current_page_origin(before_url)
         return await self.snapshot()
 
     async def set_checkbox_or_switch(
@@ -368,12 +431,21 @@ class PlaywrightBrowserDriver:
             dialogs_open=raw["dialogs_open"],
             text_excerpt=raw["text_excerpt"],
         )
+        dom_structure_hash = compute_dom_structure_hash(
+            structure_tokens=list(raw.get("structure_tokens", [])),
+            controls=controls,
+            forms=forms,
+        )
 
         return PageSnapshot(
             url=url,
+            final_url=url,
+            redirected_from=self._last_redirected_from,
+            http_status=self._last_http_status,
             route_path=route_path,
             title=raw["title"],
             state_hash=state_hash,
+            dom_structure_hash=dom_structure_hash,
             dom_depth=raw["dom_depth"],
             dom_node_count=raw["dom_node_count"],
             accessibility_summary=a11y_summary,

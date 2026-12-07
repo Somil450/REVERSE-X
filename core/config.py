@@ -42,8 +42,13 @@ class Settings(BaseSettings):
     google_api_key: str = ""
 
     allow_local_benchmark: bool = True
-    default_max_pages: int = Field(default=25, ge=1, le=500)
-    default_max_actions: int = Field(default=100, ge=1, le=5000)
+    default_max_pages: int = Field(default=50, ge=1, le=5000)
+    default_max_actions: int = Field(default=150, ge=1, le=20000)
+    default_max_depth: int = Field(default=5, ge=0, le=25)
+    default_max_requests: int = Field(default=1500, ge=1, le=50000)
+    default_max_duration_sec: int = Field(default=300, ge=5, le=7200)
+    default_max_memory_mb: int = Field(default=2048, ge=128, le=16384)
+    default_worker_concurrency: int = Field(default=2, ge=1, le=16)
     default_max_experiments: int = Field(default=40, ge=1, le=1000)
     default_max_llm_tokens: int = Field(default=100000, ge=0, le=10_000_000)
     default_max_repair_iterations: int = Field(default=5, ge=0, le=50)

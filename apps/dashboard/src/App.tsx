@@ -3,6 +3,7 @@ import {
   Activity,
   Brain,
   Code2,
+  Compass,
   Cpu,
   Download,
   FlaskConical,
@@ -16,6 +17,7 @@ import {
   XCircle,
 } from "lucide-react";
 import CodeExplorer from "./components/CodeExplorer";
+import DeepExplorationPanel from "./components/DeepExplorationPanel";
 import IntelligenceCharts from "./components/IntelligenceCharts";
 import LiveStructurePanel from "./components/LiveStructurePanel";
 import StateGraphView from "./components/StateGraphView";
@@ -23,6 +25,7 @@ import type { AnalysisJob, HealthStatus, JobWorkspace, Project, SystemMetrics } 
 
 type WorkspaceTab =
   | "overview"
+  | "exploration"
   | "live"
   | "intelligence"
   | "reconstruction"
@@ -50,8 +53,18 @@ export default function App() {
   const [name, setName] = useState("");
   const [targetUrl, setTargetUrl] = useState("");
   const [allowLocal, setAllowLocal] = useState(true);
-  const [maxPages, setMaxPages] = useState(10);
-  const [maxActions, setMaxActions] = useState(30);
+  const [explorationMode, setExplorationMode] = useState<
+    "quick_scan" | "deep_scan" | "maximum_coverage"
+  >("deep_scan");
+  const [crawlStrategy, setCrawlStrategy] = useState<"priority" | "bfs" | "dfs">("priority");
+  const [maxPages, setMaxPages] = useState(100);
+  const [maxActions, setMaxActions] = useState(300);
+  const [maxDepth, setMaxDepth] = useState(6);
+  const [maxRequests, setMaxRequests] = useState(2500);
+  const [maxDurationSec, setMaxDurationSec] = useState(600);
+  const [maxMemoryMb, setMaxMemoryMb] = useState(2048);
+  const [workerConcurrency, setWorkerConcurrency] = useState(2);
+  const [maxExperimentCost, setMaxExperimentCost] = useState(100);
   const [error, setError] = useState<string | null>(null);
 
   const loadCore = useCallback(async () => {
@@ -154,8 +167,16 @@ export default function App() {
         target_url: targetUrl,
         scope_policy: {
           allow_local_benchmark: allowLocal,
+          exploration_mode: explorationMode,
+          crawl_strategy: crawlStrategy,
           max_pages: maxPages,
           max_actions: maxActions,
+          max_depth: maxDepth,
+          max_requests: maxRequests,
+          max_duration_sec: maxDurationSec,
+          max_memory_mb: maxMemoryMb,
+          worker_concurrency: workerConcurrency,
+          max_experiment_cost: maxExperimentCost,
         },
       }),
     });
@@ -198,7 +219,7 @@ export default function App() {
     }
   }
 
-  async function handleJobControl(jobId: string, action: "pause" | "cancel" | "run") {
+  async function handleJobControl(jobId: string, action: "pause" | "resume" | "cancel" | "run") {
     setError(null);
     const res = await fetch(`${API_BASE}/api/v1/jobs/${jobId}/${action}`, { method: "POST" });
     if (!res.ok) {
@@ -208,6 +229,25 @@ export default function App() {
     }
     await loadCore();
     await loadWorkspace(jobId);
+  }
+
+  async function handleAuthorizeOrigins(jobId: string, origins: string[], resume: boolean) {
+    setError(null);
+    const res = await fetch(`${API_BASE}/api/v1/jobs/${jobId}/authorize-origins`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ origins, resume }),
+    });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      setError(data.message ?? data.detail ?? "Failed to authorize origins");
+      return;
+    }
+    const data = await res.json();
+    const nextJobId: string = data.job_id ?? jobId;
+    setSelectedJobId(nextJobId);
+    await loadCore();
+    await loadWorkspace(nextJobId);
   }
 
   async function handleDeleteProject(projectId: string) {
@@ -229,6 +269,7 @@ export default function App() {
 
   const tabs: Array<{ id: WorkspaceTab; label: string; icon: React.ReactNode }> = [
     { id: "overview", label: "Overview", icon: <Cpu className="h-4 w-4" /> },
+    { id: "exploration", label: "Deep Exploration", icon: <Compass className="h-4 w-4" /> },
     { id: "live", label: "Live Reverse Eng.", icon: <Globe className="h-4 w-4" /> },
     { id: "intelligence", label: "SCARE Intelligence", icon: <Brain className="h-4 w-4" /> },
     { id: "reconstruction", label: "Reconstruction", icon: <Code2 className="h-4 w-4" /> },
@@ -329,11 +370,58 @@ export default function App() {
                 </div>
                 <div className="grid grid-cols-2 gap-2">
                   <div>
+                    <label className="mb-1 block text-slate-400">Exploration Mode</label>
+                    <select
+                      value={explorationMode}
+                      onChange={(e) => {
+                        const mode = e.target.value as
+                          | "quick_scan"
+                          | "deep_scan"
+                          | "maximum_coverage";
+                        setExplorationMode(mode);
+                        if (mode === "quick_scan") {
+                          setMaxPages(15);
+                          setMaxActions(30);
+                          setMaxDepth(2);
+                        } else if (mode === "deep_scan") {
+                          setMaxPages(100);
+                          setMaxActions(300);
+                          setMaxDepth(6);
+                        } else {
+                          setMaxPages(500);
+                          setMaxActions(2000);
+                          setMaxDepth(12);
+                        }
+                      }}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    >
+                      <option value="quick_scan">Quick Scan</option>
+                      <option value="deep_scan">Deep Scan</option>
+                      <option value="maximum_coverage">Maximum Coverage</option>
+                    </select>
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">Crawl Strategy</label>
+                    <select
+                      value={crawlStrategy}
+                      onChange={(e) =>
+                        setCrawlStrategy(e.target.value as "priority" | "bfs" | "dfs")
+                      }
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    >
+                      <option value="priority">Priority Queue</option>
+                      <option value="bfs">Breadth-First (BFS)</option>
+                      <option value="dfs">Depth-First (DFS)</option>
+                    </select>
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
                     <label className="mb-1 block text-slate-400">Max Pages</label>
                     <input
                       type="number"
                       min={1}
-                      max={100}
+                      max={5000}
                       value={maxPages}
                       onChange={(e) => setMaxPages(Number(e.target.value))}
                       className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
@@ -344,9 +432,79 @@ export default function App() {
                     <input
                       type="number"
                       min={1}
-                      max={500}
+                      max={20000}
                       value={maxActions}
                       onChange={(e) => setMaxActions(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="mb-1 block text-slate-400">Max Depth</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={25}
+                      value={maxDepth}
+                      onChange={(e) => setMaxDepth(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">Max Requests</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={50000}
+                      value={maxRequests}
+                      onChange={(e) => setMaxRequests(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">Timeout (s)</label>
+                    <input
+                      type="number"
+                      min={5}
+                      max={7200}
+                      value={maxDurationSec}
+                      onChange={(e) => setMaxDurationSec(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  <div>
+                    <label className="mb-1 block text-slate-400">Memory (MB)</label>
+                    <input
+                      type="number"
+                      min={128}
+                      max={16384}
+                      value={maxMemoryMb}
+                      onChange={(e) => setMaxMemoryMb(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">Workers</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={16}
+                      value={workerConcurrency}
+                      onChange={(e) => setWorkerConcurrency(Number(e.target.value))}
+                      className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-slate-400">Max Exp Cost</label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={10000}
+                      value={maxExperimentCost}
+                      onChange={(e) => setMaxExperimentCost(Number(e.target.value))}
                       className="w-full rounded border border-slate-700 bg-slate-950 px-2 py-1.5"
                     />
                   </div>
@@ -439,9 +597,12 @@ export default function App() {
                           <button
                             onClick={(ev) => {
                               ev.stopPropagation();
-                              void handleJobControl(j.id, "run");
+                              void handleJobControl(
+                                j.id,
+                                j.status === "PAUSED" ? "resume" : "run"
+                              );
                             }}
-                            title="Run"
+                            title={j.status === "PAUSED" ? "Resume" : "Run"}
                             className="rounded p-1 text-emerald-400 hover:bg-slate-800"
                           >
                             <Play className="h-3.5 w-3.5" />
@@ -484,6 +645,14 @@ export default function App() {
               </div>
             </section>
           </div>
+        )}
+
+        {tab === "exploration" && (
+          <DeepExplorationPanel
+            workspace={workspace}
+            onJobControl={handleJobControl}
+            onAuthorizeOrigins={handleAuthorizeOrigins}
+          />
         )}
 
         {tab === "live" && (

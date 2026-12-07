@@ -28,7 +28,7 @@
 - [System Architecture](#system-architecture)
 - [SCARE Active Reconstruction Algorithm](#scare-active-reconstruction-algorithm)
 - [17-Node LangGraph Workflow & Job Lifecycle](#17-node-langgraph-workflow--job-lifecycle)
-- [6-Workspace Reverse Engineering Dashboard](#6-workspace-reverse-engineering-dashboard)
+- [7-Workspace Reverse Engineering Dashboard](#7-workspace-reverse-engineering-dashboard)
 - [ReverseBench Empirical Results](#reversebench-empirical-results)
 - [Security, Sandboxing & Epistemic Integrity](#security-sandboxing--epistemic-integrity)
 - [Repository Structure](#repository-structure)
@@ -41,8 +41,8 @@
 
 ## Core Capabilities
 
-1. **Authorized UI & State Discovery (`core/discovery/`):** Headless Playwright + CDP crawler supporting BFS, DFS, and priority-queue scheduling (`heapq`), structural DOM/route state hashing (`SHA-256`), responsive viewport checks (`1280×800` desktop & `390×844` mobile), client-side SPA route transitions, accessibility tree extraction, and evidence-backed technology detection (React, Next.js, Vue, Angular, Tailwind CSS).
-2. **Autonomous Interaction Engine (`core/browser/`):** Command-pattern execution across links, buttons, switches, sliders, dropdowns, checkboxes, forms, and modal dialogs using deterministic CSS/ARIA selectors, synthetic boundary test data, and automatic policy blocking of destructive actions.
+1. **Recursive Deep Exploration & Origin Governance (`core/discovery/`):** Headless Playwright + CDP crawler supporting `quick_scan`, `deep_scan`, and `maximum_coverage` modes; BFS, DFS, and priority-queue scheduling (`ExplorationFrontier`) with URL canonicalization, route-pattern loop caps, structural DOM + route hashing (`SHA-256`), bounded lazy-load scrolling, safe `sitemap.xml`/`robots.txt` ingestion, cross-domain classification (`OriginTracker`), batch operator origin approval & resume (`authorize-origins`), unified multi-layer graph construction (`relationship_graph.py`), and non-fatal failure isolation (`PageFailureRecord`).
+2. **Autonomous Interaction Engine (`core/browser/`):** Command-pattern execution across links, buttons, tabs, menu items, search inputs, switches, sliders, dropdowns, checkboxes, radio inputs, forms, and modal dialogs using deterministic CSS/ARIA selectors, synthetic boundary test data, and automatic policy blocking of destructive actions.
 3. **Network & API Intelligence (`core/network/`):** CDP/Playwright capture of REST, GraphQL, and WebSocket events with automatic header/body/cookie/storage redaction, action-to-network correlation, NetworkX producer-consumer dependency inference, JSON schema merging, and **OpenAPI 3.1** draft generation.
 4. **Immutable Evidence & Behavioral IR (`core/evidence/`, `core/behavior/`):** Content-addressed `EvidenceRecord` store feeding an Extended Finite State Machine (`BehavioralIR`) combining **AALpy** `run_RPNI` passive Mealy learning with state guards, dynamic-value normalization (UUIDs, timestamps, ephemeral IDs), and explicit `IRUnknown` uncertainty records.
 5. **SCARE Active Learning (`core/hypotheses/`, `core/experiments/`, `core/learning/`):** Generates competing AST-safe executable hypotheses, synthesizes distinguishing boundary probes with the **Z3 SMT Solver**, ranks permitted probes via cost-aware Expected Information Gain, and prunes falsified models.
@@ -104,16 +104,17 @@ $$\text{Score}(e) = \frac{\text{IG}(e) + \lambda S(e)}{1 + \alpha C(e) + \beta T
 
 ---
 
-## 6-Workspace Reverse Engineering Dashboard
+## 7-Workspace Reverse Engineering Dashboard
 
-Built in `apps/dashboard/` with React 18, TypeScript, Tailwind CSS v4, `@xyflow/react`, `@monaco-editor/react`, and `recharts`, backed exclusively by live REST and WebSocket endpoints (`/api/v1/jobs/{id}/workspace`, `/api/v1/jobs/{id}/ws`, `/api/v1/jobs/{id}/files`, `/api/v1/jobs/{id}/export`):
+Built in `apps/dashboard/` with React 18, TypeScript, Tailwind CSS v4, `@xyflow/react`, `@monaco-editor/react`, and `recharts`, backed exclusively by live REST and WebSocket endpoints (`/api/v1/jobs/{id}/workspace`, `/api/v1/jobs/{id}/ws`, `/api/v1/jobs/{id}/authorize-origins`, `/api/v1/jobs/{id}/files`, `/api/v1/jobs/{id}/export`):
 
 | Workspace Tab | Capabilities & Real Data Sources |
 | :--- | :--- |
-| **Overview** | Register authorized target URLs with domain/budget scope policies, trigger jobs, pause/cancel runs, and inspect live DB job/project metrics (`/api/v1/system/metrics`). |
-| **Live Reverse Eng.** | Pages discovered, actions executed, API endpoint explorer, live WebSocket event feed, and interactive **React Flow** application state & transition graph ([StateGraphView.tsx](apps/dashboard/src/components/StateGraphView.tsx)). |
+| **Overview** | Register authorized targets with Exploration Mode (`quick_scan` / `deep_scan` / `maximum_coverage`), Crawl Strategy, and configurable budgets (`max_pages`, `max_actions`, `max_depth`, `max_requests`, `max_duration_sec`, `max_memory_mb`, `worker_concurrency`), run/pause/resume/cancel jobs, and inspect live DB metrics. |
+| **Deep Exploration** | Real-time URL frontier, explored/pending/failed page breakdown, resource consumption, multi-select **Domains Awaiting Authorization** approval & resume controls, and interactive **React Flow** Unified Application Relationship Graph ([DeepExplorationPanel.tsx](apps/dashboard/src/components/DeepExplorationPanel.tsx), [UnifiedGraphView.tsx](apps/dashboard/src/components/UnifiedGraphView.tsx)). |
+| **Live Reverse Eng.** | Pages discovered, actions executed, Live Structure proof (Frontend UI / Backend APIs / DB Tables), API endpoint explorer, live WebSocket event feed, and React Flow state graph ([StateGraphView.tsx](apps/dashboard/src/components/StateGraphView.tsx)). |
 | **SCARE Intelligence** | **Recharts** entropy-reduction chart ([IntelligenceCharts.tsx](apps/dashboard/src/components/IntelligenceCharts.tsx)), learned business rules with `evidence_refs`, `IRUnknown` unresolved items, and hashed `EvidenceRecord` explorer. |
-| **Reconstruction** | Static AST safety scan badge + generated source file tree with read-only **Monaco Editor** ([CodeExplorer.tsx](apps/dashboard/src/components/CodeExplorer.tsx)) covering FastAPI backend, SQLAlchemy models, migrations, and React/TS frontend. |
+| **Reconstruction** | Static AST safety scan badge + grouped source file tree with read-only **Monaco Editor** ([CodeExplorer.tsx](apps/dashboard/src/components/CodeExplorer.tsx)) covering FastAPI backend, SQLAlchemy models, migrations, and React/TS frontend. |
 | **Verification** | Initial vs. final differential match rate, repair iterations, and structured counterexample explorer. |
 | **Export & Evidence** | One-click download of the complete `.zip` project bundle (`/api/v1/jobs/{id}/export`) and Behavioral IR JSON inspection. |
 
@@ -228,14 +229,13 @@ npm run dev
 Open **`http://localhost:5173`** (API docs available at **`http://127.0.0.1:8000/docs`**).
 
 ### 3. Run Full Verification Suite
-Verified passing across the repository post-v1.1 acceptance (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
+Verified passing across the repository after the Deep Recursive Autonomous Exploration upgrade (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
 ```powershell
 .\.venv\Scripts\ruff.exe check .                      # All checks passed
-.\.venv\Scripts\ruff.exe format --check .             # 165 files formatted
-.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 94 source files, 0 errors
-.\.venv\Scripts\pytest.exe -v                         # 65 passed in 816.45s (0:13:36)
-cd apps\dashboard; npm run build                      # tsc -b && vite build (2026 modules, 11.24s)
-.\.venv\Scripts\python.exe scripts\record_demo.py     # Real Chromium demo video -> docs/assets/reversex_v11_demo.webm
+.\.venv\Scripts\ruff.exe format --check .             # 169 files formatted
+.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 97 source files, 0 errors
+.\.venv\Scripts\pytest.exe -q                         # 71 passed in 18m57s
+cd apps\dashboard; npm run build                      # tsc -b && vite build (2029 modules, 11.86s)
 ```
 
 ### 4. Run ReverseBench Evaluation

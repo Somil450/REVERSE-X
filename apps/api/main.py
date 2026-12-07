@@ -36,6 +36,8 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        if cfg.database_url.startswith("sqlite"):
+            await managed_db.create_schema()
         app.state.settings = cfg
         app.state.db_manager = managed_db
         app.state.exec_service = AnalysisExecutionService(

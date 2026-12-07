@@ -29,8 +29,24 @@ from core.exceptions import NotFoundError
 from core.orchestration.state_machine import JobStateMachine
 
 
+def _exploration_options_from_policy(p: ScopePolicy) -> dict[str, object]:
+    return {
+        "exploration_mode": p.exploration_mode,
+        "crawl_strategy": p.crawl_strategy,
+        "max_depth": p.max_depth,
+        "max_requests": p.max_requests,
+        "max_duration_sec": p.max_duration_sec,
+        "max_memory_mb": p.max_memory_mb,
+        "worker_concurrency": p.worker_concurrency,
+        "max_experiment_cost": p.max_experiment_cost,
+        "max_scroll_steps": p.max_scroll_steps,
+        "max_per_route_pattern": p.max_per_route_pattern,
+    }
+
+
 def _project_from_orm(row: ProjectORM) -> Project:
     policy_row = row.policy
+    opts = dict(getattr(policy_row, "exploration_options", None) or {}) if policy_row else {}
     policy = (
         ScopePolicy(
             allowed_domains=list(policy_row.allowed_domains),
@@ -38,9 +54,19 @@ def _project_from_orm(row: ProjectORM) -> Project:
             blocked_path_patterns=list(policy_row.blocked_path_patterns),
             allow_local_benchmark=policy_row.allow_local_benchmark,
             require_approval_for_destructive=policy_row.require_approval_for_destructive,
+            exploration_mode=opts.get("exploration_mode", "deep_scan"),
+            crawl_strategy=opts.get("crawl_strategy", "priority"),
             max_pages=policy_row.max_pages,
             max_actions=policy_row.max_actions,
+            max_depth=int(opts.get("max_depth", 5)),
+            max_requests=int(opts.get("max_requests", 1500)),
+            max_duration_sec=int(opts.get("max_duration_sec", 300)),
+            max_memory_mb=int(opts.get("max_memory_mb", 2048)),
+            worker_concurrency=int(opts.get("worker_concurrency", 2)),
             max_experiments=policy_row.max_experiments,
+            max_experiment_cost=float(opts.get("max_experiment_cost", 100.0)),
+            max_scroll_steps=int(opts.get("max_scroll_steps", 3)),
+            max_per_route_pattern=int(opts.get("max_per_route_pattern", 8)),
             max_llm_tokens=policy_row.max_llm_tokens,
             max_repair_iterations=policy_row.max_repair_iterations,
         )
@@ -119,6 +145,7 @@ class SQLAlchemyProjectRepository:
                     max_experiments=policy.max_experiments,
                     max_llm_tokens=policy.max_llm_tokens,
                     max_repair_iterations=policy.max_repair_iterations,
+                    exploration_options=_exploration_options_from_policy(policy),
                 ),
             )
             session.add(row)
@@ -175,6 +202,7 @@ class SQLAlchemyProjectRepository:
                 row.policy.max_experiments = p.max_experiments
                 row.policy.max_llm_tokens = p.max_llm_tokens
                 row.policy.max_repair_iterations = p.max_repair_iterations
+                row.policy.exploration_options = _exploration_options_from_policy(p)
 
             row.updated_at = utc_now()
             await session.commit()

@@ -32,9 +32,19 @@ class DatabaseManager:
         )
 
     async def create_schema(self) -> None:
-        """Create database tables (primarily for isolated test databases)."""
+        """Create database tables and apply safe SQLite additive column migrations."""
         async with self.engine.begin() as conn:
             await conn.run_sync(Base.metadata.create_all)
+            if self.database_url.startswith("sqlite"):
+                res = await conn.execute(text("PRAGMA table_info(scope_policies)"))
+                cols = {row[1] for row in res.fetchall()}
+                if cols and "exploration_options" not in cols:
+                    await conn.execute(
+                        text(
+                            "ALTER TABLE scope_policies "
+                            "ADD COLUMN exploration_options JSON NOT NULL DEFAULT '{}'"
+                        )
+                    )
 
     async def check_health(self) -> bool:
         """Verify active database connectivity."""

@@ -52,6 +52,7 @@ class ScopePolicyORM(Base):
     max_experiments: Mapped[int] = mapped_column(Integer, default=40, nullable=False)
     max_llm_tokens: Mapped[int] = mapped_column(Integer, default=100000, nullable=False)
     max_repair_iterations: Mapped[int] = mapped_column(Integer, default=5, nullable=False)
+    exploration_options: Mapped[dict[str, Any]] = mapped_column(JSON, default=dict, nullable=False)
 
     project: Mapped[ProjectORM] = relationship(back_populates="policy")
 

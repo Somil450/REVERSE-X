@@ -214,8 +214,12 @@ class InteractionEngine:
             if ctrl.kind in {
                 ControlKind.SWITCH,
                 ControlKind.CHECKBOX,
+                ControlKind.RADIO,
                 ControlKind.SLIDER,
                 ControlKind.DROPDOWN,
+                ControlKind.TAB,
+                ControlKind.MENU_ITEM,
+                ControlKind.SEARCH,
                 ControlKind.BUTTON,
             }:
                 cmd = self._command_for_control(ctrl)
@@ -255,12 +259,15 @@ class InteractionEngine:
         val = generate_synthetic_value(ctrl)
         kind_to_action = {
             ControlKind.TEXT_INPUT: ActionType.FILL,
+            ControlKind.SEARCH: ActionType.FILL,
             ControlKind.DROPDOWN: ActionType.SELECT,
             ControlKind.SWITCH: ActionType.TOGGLE_SWITCH,
             ControlKind.CHECKBOX: ActionType.SET_CHECKBOX,
             ControlKind.RADIO: ActionType.SET_CHECKBOX,
             ControlKind.SLIDER: ActionType.SET_SLIDER,
             ControlKind.BUTTON: ActionType.CLICK,
+            ControlKind.TAB: ActionType.CLICK,
+            ControlKind.MENU_ITEM: ActionType.CLICK,
         }
         atype = kind_to_action.get(ctrl.kind)
         if atype is None:

@@ -1,6 +1,6 @@
 """Analysis job lifecycle management API endpoints."""
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
 
 from adapters.database.repositories import SQLAlchemyJobRepository
 from apps.api.dependencies import get_job_repo
@@ -12,8 +12,13 @@ from core.domain.models import (
     JobTransitionRequest,
 )
 from core.exceptions import InvalidStateTransitionError, NotFoundError
+from core.orchestration.service import AnalysisExecutionService
 
 router = APIRouter(prefix="/api/v1/jobs", tags=["jobs"])
+
+
+def _maybe_exec_service(request: Request) -> AnalysisExecutionService | None:
+    return getattr(request.app.state, "exec_service", None)
 
 
 @router.post("", response_model=AnalysisJob, status_code=status.HTTP_201_CREATED)
@@ -68,15 +73,20 @@ async def transition_job(
 @router.post("/{job_id}/pause", response_model=AnalysisJob)
 async def pause_job(
     job_id: str,
+    request: Request,
     repo: SQLAlchemyJobRepository = Depends(get_job_repo),
 ) -> AnalysisJob:
     """Pause an active analysis job."""
+    svc = _maybe_exec_service(request)
+    if svc is not None:
+        svc.request_pause(job_id)
     return await repo.update_status(job_id, to_status=JobStatus.PAUSED, reason="user_requested")
 
 
 @router.post("/{job_id}/resume", response_model=AnalysisJob)
 async def resume_job(
     job_id: str,
+    request: Request,
     repo: SQLAlchemyJobRepository = Depends(get_job_repo),
 ) -> AnalysisJob:
     """Resume a paused job back to its previous active phase."""
@@ -87,19 +97,28 @@ async def resume_job(
         raise InvalidStateTransitionError(
             f"Job {job_id} cannot resume from status {job.status.value}"
         )
-    return await repo.update_status(
+    updated = await repo.update_status(
         job_id,
         to_status=job.paused_from_status,
         reason="user_resumed",
     )
+    svc = _maybe_exec_service(request)
+    if svc is not None:
+        svc.request_resume(job_id)
+        svc.start_job_background(job_id)
+    return updated
 
 
 @router.post("/{job_id}/cancel", response_model=AnalysisJob)
 async def cancel_job(
     job_id: str,
+    request: Request,
     repo: SQLAlchemyJobRepository = Depends(get_job_repo),
 ) -> AnalysisJob:
     """Cancel an analysis job."""
+    svc = _maybe_exec_service(request)
+    if svc is not None:
+        svc.request_cancel(job_id)
     return await repo.update_status(job_id, to_status=JobStatus.CANCELLED, reason="user_cancelled")
 
 

@@ -92,3 +92,14 @@ Within `core/learning/` and `core/synthesis/`, v1.1 adds modular specializers or
 - **`ArithmeticInferenceEngine` (`core/learning/arithmetic_inference.py`):** Exact `Decimal` rounding (`round_half_even`, `round_half_up`, `floor`, `ceiling`, `truncate`), configurable precision (`0..6`), greedy pairwise probe selection, and standalone `_rx_dec`/`_rx_round` synthesis.
 - **`StateTransitionExplorer` (`core/learning/state_explorer.py`):** State-action coverage matrix discovering multi-source transitions (`allowed_from`) with open-world uncertainty flagging.
 - **`MultivariateInferenceEngine` (`core/learning/multivariate_inference.py`):** OFAT + covering design, in-slice numeric bisection, ID3 trees, Z3 CEGIS disambiguation, and AST `_rx_eval` backend synthesis.
+
+---
+
+## 7. Deep Recursive Autonomous Exploration Subsystem
+
+To trace multi-page, multi-domain, and dynamic web applications beyond shallow landing-page scans:
+
+- **`ExplorationFrontier` (`core/discovery/frontier.py`):** Implements `priority`, `bfs`, and `dfs` scheduling backed by persistent `FrontierEntry` state, `canonicalize_url` (volatile tracking/session query stripping + SPA `#/...` route preservation), and `abstract_route_pattern` (bounded `max_per_route_pattern` caps preventing infinite pagination, calendar, and dynamic ID loops).
+- **`OriginTracker` (`core/discovery/origin_classifier.py`):** Classifies every discovered host/origin as `internal_service`, `related_website`, `external_dependency`, `cdn`, `analytics_service`, or `unknown_origin`. Enforces explicit user authorization before adding unapproved domains to `ScopePolicy.allowed_domains` (`POST /api/v1/jobs/{job_id}/authorize-origins`), ensuring external links (e.g., `about.youtube`) never terminate or poison an active crawl.
+- **`DiscoveryEngine` (`core/discovery/crawler.py`):** Supports `quick_scan`, `deep_scan`, and `maximum_coverage` modes under configurable `max_pages` (up to `5000`), `max_actions` (up to `20000`), `max_depth`, `max_requests`, `max_duration_sec`, `max_memory_mb`, and `worker_concurrency` budgets; parses `robots.txt`/`sitemap.xml` via `safe_http_request`; scrolls lazily loaded pages; handles HTTP `4xx`/`5xx`, timeouts, redirect blocks, and CAPTCHAs via non-fatal `PageFailureRecord` tracking; and supports checkpointed pause/resume.
+- **`build_application_relationship_graph` (`core/discovery/relationship_graph.py`):** Constructs a unified graph spanning `domain`, `subdomain`, `external_dependency`, `page`, `route`, `ui_component`, `user_action`, `api_endpoint`, `request_schema`, `response_schema`, `app_state`, `state_transition`, `business_rule`, and `db_entity` nodes/edges with `epistemic_status` and `evidence_refs`.

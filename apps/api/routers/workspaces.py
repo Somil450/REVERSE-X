@@ -8,6 +8,7 @@ from fastapi.responses import FileResponse
 
 from adapters.database.repositories import SQLAlchemyJobRepository, SQLAlchemyProjectRepository
 from apps.api.dependencies import get_job_repo, get_project_repo
+from core.domain.models import AuthorizeOriginsRequest
 from core.exceptions import NotFoundError, PolicyViolationError
 from core.orchestration.service import AnalysisExecutionService
 from core.security.guardrails import SlidingWindowRateLimiter
@@ -30,6 +31,16 @@ async def run_job(
         raise HTTPException(status_code=429, detail="Job execution rate limit exceeded")
     svc.start_job_background(job_id)
     return {"job_id": job_id, "status": "scheduled"}
+
+
+@router.post("/api/v1/jobs/{job_id}/authorize-origins")
+async def authorize_origins(
+    job_id: str,
+    payload: AuthorizeOriginsRequest,
+    svc: AnalysisExecutionService = Depends(get_exec_service),
+) -> dict[str, Any]:
+    """Approve one or more discovered origins and optionally resume exploration."""
+    return await svc.authorize_origins(job_id, payload.origins, resume=payload.resume)
 
 
 @router.get("/api/v1/jobs/{job_id}/workspace")
