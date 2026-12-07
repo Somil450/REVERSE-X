@@ -179,7 +179,7 @@ export default function LiveStructurePanel({ workspace, onInspectFile }: Props) 
                   <div className="mb-1 font-semibold uppercase text-slate-400">API / DB Relations</div>
                   {deps.map((d, i) => (
                     <div key={i} className="font-mono text-slate-300">
-                      {d.source_id} → {d.target_id} ({d.relationship})
+                      {d.source_endpoint} → {d.target_endpoint} ({d.relationship})
                     </div>
                   ))}
                 </div>
