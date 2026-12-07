@@ -90,6 +90,12 @@ export interface BehavioralIR {
     name: string;
     fields: Array<{ name: string; field_type: string; required: boolean }>;
   }>;
+  dependencies?: Array<{
+    source_id: string;
+    target_id: string;
+    kind: string;
+    description: string;
+  }>;
   rules: IRRule[];
   unknowns: IRUnknown[];
 }
@@ -152,10 +158,24 @@ export interface JobWorkspace {
     related_network_events: string[];
   }>;
   network_report: {
+    events?: Array<{
+      event_id: string;
+      method: string;
+      url: string;
+      path: string;
+      normalized_path: string;
+      status_code: number;
+      resource_type: string;
+      request_body: unknown;
+      response_body: unknown;
+      latency_ms: number;
+    }>;
     endpoints: Array<{
       endpoint_id: string;
       method: string;
       path_template: string;
+      base_url?: string | null;
+      query_params?: Record<string, string[]>;
       epistemic_status: string;
       observed_count: number;
       status_codes: number[];

@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import CodeExplorer from "./components/CodeExplorer";
 import IntelligenceCharts from "./components/IntelligenceCharts";
+import LiveStructurePanel from "./components/LiveStructurePanel";
 import StateGraphView from "./components/StateGraphView";
 import type { AnalysisJob, HealthStatus, JobWorkspace, Project, SystemMetrics } from "./types";
 
@@ -512,6 +513,16 @@ export default function App() {
               </h2>
               <StateGraphView ir={workspace?.behavioral_ir ?? null} />
             </section>
+
+            <LiveStructurePanel
+              workspace={workspace}
+              onInspectFile={(path) => {
+                if (selectedJobId) {
+                  void loadFile(selectedJobId, path);
+                }
+                setTab("reconstruction");
+              }}
+            />
 
             <div className="grid gap-6 lg:grid-cols-2">
               <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-5">
