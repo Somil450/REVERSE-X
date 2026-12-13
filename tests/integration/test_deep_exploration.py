@@ -439,3 +439,161 @@ def test_api_batch_origin_authorization_and_resume_workflow(tmp_path: Any) -> No
                     break
                 time.sleep(0.25)
             assert st2["status"] == "COMPLETED"
+
+
+def test_full_website_url_reconstruction_extracts_js_forms_ssr_theme_and_crud(
+    tmp_path: Any,
+) -> None:
+    """Given ONLY a target URL with HTML/SSR/forms/public JS, infer DB, CRUD API & multi-page UI."""
+    import subprocess
+    import sys
+
+    class PortalHandler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:  # noqa: N802
+            path = self.path.split("?")[0]
+            if path == "/assets/app.js":
+                js = (
+                    "export async function loadFeed(){ return fetch('/api/v1/videos'); }\n"
+                    "export async function postComment(d){"
+                    " return fetch('/api/v1/comments', {method:'POST', body:JSON.stringify(d)}); }"
+                )
+                self._send(200, "application/javascript", js)
+                return
+            if path == "/api/v1/videos":
+                self._send(
+                    200,
+                    "application/json",
+                    '{"items":[{"id":1,"title":"Intro Video","views":1200}]}',
+                )
+                return
+            if path == "/explore":
+                html = (
+                    "<!doctype html><html><head><title>Explore Stream</title></head>"
+                    "<body style='background:#111827;color:#f9fafb;'>"
+                    "<section><h2>Trending Now</h2><p>Featured channels & clips</p></section>"
+                    "</body></html>"
+                )
+                self._send(200, "text/html", html)
+                return
+            html = """<!doctype html><html><head>
+              <title>StreamTube Portal</title>
+              <meta name="description" content="Video catalog & community channels" />
+              <script type="application/ld+json">
+                {"@type": "Channel", "handle": "@creators", "subscribers": 5000}
+              </script>
+            </head>
+            <body style="background:#0b0f19;color:#f1f5f9;">
+              <header><nav><a href="/explore">Explore</a></nav></header>
+              <main>
+                <section><h1>Featured Stream</h1><p>Daily highlights</p></section>
+                <form id="search-form" action="/search" method="GET">
+                  <input type="search" name="query" placeholder="Search videos" />
+                  <select name="category">
+                    <option value="music">Music</option>
+                    <option value="tech">Tech</option>
+                  </select>
+                  <button type="submit">Find</button>
+                </form>
+              </main>
+              <script src="/assets/app.js"></script>
+            </body></html>"""
+            self._send(200, "text/html", html)
+
+        def _send(self, code: int, ctype: str, body: str) -> None:
+            self.send_response(code)
+            self.send_header("Content-Type", f"{ctype}; charset=utf-8")
+            self.end_headers()
+            self.wfile.write(body.encode("utf-8"))
+
+        def log_message(self, format: str, *args: object) -> None:
+            return
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), PortalHandler)
+    port = server.server_address[1]
+    base_url = f"http://127.0.0.1:{port}"
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+
+    try:
+        db_path = tmp_path / "full_site_recon.db"
+        cfg = Settings(
+            _env_file=None,
+            database_url=f"sqlite+aiosqlite:///{db_path.as_posix()}",
+            database_sync_url=f"sqlite:///{db_path.as_posix()}",
+            llm_provider="mock",
+            generated_projects_dir=tmp_path / "generated",
+            artifacts_dir=tmp_path / "artifacts",
+        )
+        db_mgr = DatabaseManager(cfg.database_url)
+        app = create_app(cfg, db_manager=db_mgr)
+        with TestClient(app) as client:
+            proj = client.post(
+                "/api/v1/projects",
+                json={
+                    "name": "StreamTube",
+                    "target_url": base_url,
+                    "scope_policy": {
+                        "allowed_domains": ["127.0.0.1"],
+                        "allow_local_benchmark": True,
+                        "exploration_mode": "deep_scan",
+                        "max_pages": 15,
+                        "max_actions": 10,
+                    },
+                },
+            ).json()
+            job_id = client.post("/api/v1/jobs", json={"project_id": proj["id"]}).json()["id"]
+            assert client.post(f"/api/v1/jobs/{job_id}/run").status_code == 200
+
+            import time
+
+            for _ in range(120):
+                st = client.get(f"/api/v1/jobs/{job_id}").json()
+                if st["status"] in {"COMPLETED", "FAILED", "CANCELLED"}:
+                    break
+                time.sleep(0.25)
+
+            ws = client.get(f"/api/v1/jobs/{job_id}/workspace").json()
+            assert ws["job"]["status"] == "COMPLETED"
+
+            # Verify public JS bundle + form + JSON-LD endpoints and DB entities inferred
+            ep_sigs = {
+                f"{e['method']} {e['path_template']}" for e in ws["network_report"]["endpoints"]
+            }
+            assert "GET /api/v1/videos" in ep_sigs
+            assert "POST /api/v1/comments" in ep_sigs
+            assert "GET /search" in ep_sigs
+
+            ent_names = {e["name"] for e in ws["behavioral_ir"]["entities"]}
+            assert "Channel" in ent_names
+            assert "Search" in ent_names
+
+            gen_files = set(ws["generated_files"])
+            assert "frontend/src/data/blueprint.ts" in gen_files
+            assert "frontend/src/components/EntityExplorer.tsx" in gen_files
+
+            # Verify reconstructed standalone backend CRUD + search operates cleanly
+            from pathlib import Path
+
+            pdir = Path(ws["reconstruction"]["project_dir"])
+            proc = subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    (
+                        "import sys; sys.path.insert(0, r'" + str(pdir / "backend") + "'); "
+                        "from fastapi.testclient import TestClient; from main import app; "
+                        "c = TestClient(app); c.__enter__(); "
+                        "assert c.get('/health').status_code == 200; "
+                        "r = c.post('/api/channels', json={'handle':'@new','subscribers':42}); "
+                        "assert r.status_code == 201; "
+                        "q = c.get('/api/channels?q=new'); "
+                        "assert q.status_code == 200 and len(q.json()['items']) >= 1"
+                    ),
+                ],
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            assert proc.returncode == 0, proc.stdout + proc.stderr
+    finally:
+        server.shutdown()
+        server.server_close()

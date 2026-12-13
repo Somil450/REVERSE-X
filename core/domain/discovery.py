@@ -145,6 +145,9 @@ class PageSnapshot(BaseModel):
     technologies: list[FrameworkIndicator] = Field(default_factory=list)
     storage_metadata: list[StorageKeyMetadata] = Field(default_factory=list)
     responsive_checks: list[ResponsiveLayoutCheck] = Field(default_factory=list)
+    theme_tokens: dict[str, str] = Field(default_factory=dict)
+    sections: list[dict[str, Any]] = Field(default_factory=list)
+    structured_payloads: list[dict[str, Any]] = Field(default_factory=list)
     text_excerpt: str = ""
     captured_at: datetime = Field(default_factory=utc_now)
 
@@ -314,4 +317,5 @@ class DiscoveryResult(BaseModel):
     discovered_origins: list[DiscoveredOrigin] = Field(default_factory=list)
     failed_pages: list[PageFailureRecord] = Field(default_factory=list)
     route_patterns: dict[str, int] = Field(default_factory=dict)
+    inferred_endpoints: list[dict[str, Any]] = Field(default_factory=list)
     telemetry: ExplorationTelemetry | None = None

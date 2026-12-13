@@ -21,6 +21,7 @@ from playwright.async_api import (
     Response as PWResponse,
 )
 
+from core.discovery.asset_analyzer import extract_endpoints_from_js
 from core.discovery.state_hasher import compute_dom_structure_hash, compute_state_hash
 from core.discovery.tech_detector import detect_technologies
 from core.domain.discovery import (
@@ -437,6 +438,21 @@ class PlaywrightBrowserDriver:
             forms=forms,
         )
 
+        redacted_structured: list[dict[str, Any]] = []
+        for sp in list(raw.get("structured_payloads", []))[:6]:
+            if isinstance(sp, dict):
+                cleaned_sp, _ = self._policy.redact_mapping(sp)
+                redacted_structured.append(cleaned_sp)
+        parsed_u = urlparse(url)
+        page_origin = (
+            f"{parsed_u.scheme}://{parsed_u.netloc}" if parsed_u.scheme and parsed_u.netloc else ""
+        )
+        inline_hints = extract_endpoints_from_js(
+            raw.get("html_snippet", ""), source_url=url, base_origin=page_origin
+        )
+        if inline_hints:
+            redacted_structured.append({"source": "inline_js", "endpoints": inline_hints})
+
         return PageSnapshot(
             url=url,
             final_url=url,
@@ -456,5 +472,10 @@ class PlaywrightBrowserDriver:
             stylesheets=raw["stylesheets"],
             technologies=technologies,
             storage_metadata=storage_meta,
+            theme_tokens={
+                str(k): str(v) for k, v in dict(raw.get("theme_tokens") or {}).items() if v
+            },
+            sections=list(raw.get("sections") or [])[:24],
+            structured_payloads=redacted_structured,
             text_excerpt=raw["text_excerpt"],
         )

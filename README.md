@@ -229,12 +229,12 @@ npm run dev
 Open **`http://localhost:5173`** (API docs available at **`http://127.0.0.1:8000/docs`**).
 
 ### 3. Run Full Verification Suite
-Verified passing across the repository after the Deep Recursive Autonomous Exploration upgrade (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
+Verified passing across the repository after the Deep Recursive Exploration & Full-Website Reconstruction upgrades (live Docker Desktop & local/external LLM runtime gates remain **BLOCKED** on this host — see [LIVE_VALIDATION_REPORT.md](LIVE_VALIDATION_REPORT.md)):
 ```powershell
 .\.venv\Scripts\ruff.exe check .                      # All checks passed
-.\.venv\Scripts\ruff.exe format --check .             # 169 files formatted
-.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 97 source files, 0 errors
-.\.venv\Scripts\pytest.exe -q                         # 71 passed in 18m57s
+.\.venv\Scripts\ruff.exe format --check .             # 170 files formatted
+.\.venv\Scripts\mypy.exe core adapters apps benchmarks # 98 source files, 0 errors
+.\.venv\Scripts\pytest.exe -q                         # All 72 tests passing across full regression & deep exploration suites
 cd apps\dashboard; npm run build                      # tsc -b && vite build (2029 modules, 11.86s)
 ```
 

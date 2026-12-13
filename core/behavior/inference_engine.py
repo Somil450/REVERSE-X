@@ -16,6 +16,7 @@ from core.domain.behavior import (
     IRTransition,
     IRUnknown,
 )
+from core.domain.discovery import ControlKind, DiscoveryResult
 from core.domain.evidence import EvidenceKind
 from core.domain.interaction import ActionRecord
 from core.domain.models import EpistemicStatus
@@ -94,6 +95,7 @@ class BehavioralInferenceEngine:
         target_url: str,
         actions: list[ActionRecord],
         network_report: NetworkIntelligenceReport,
+        discovery: DiscoveryResult | None = None,
     ) -> BehavioralIR:
         """Infer states, transitions, entities, validation rules, and AALpy automaton."""
         ev_by_net_id: dict[str, str] = {}
@@ -208,6 +210,41 @@ class BehavioralInferenceEngine:
                     )
                 )
 
+        # Merge discovered page states & transitions when DiscoveryResult is provided
+        if discovery is not None:
+            for snap in discovery.pages:
+                if snap.state_hash not in states_map:
+                    states_map[snap.state_hash] = IRState(
+                        state_id=snap.state_hash,
+                        label=snap.title or snap.route_path,
+                        route_path=snap.route_path,
+                        is_initial=(len(states_map) == 0),
+                        epistemic_status=EpistemicStatus.OBSERVED,
+                        evidence_refs=[snap.snapshot_id],
+                    )
+            for gedge in discovery.edges:
+                tkey = (
+                    gedge.source_hash,
+                    gedge.target_hash,
+                    gedge.trigger_label or gedge.edge_kind,
+                )
+                if (
+                    gedge.source_hash in states_map
+                    and gedge.target_hash in states_map
+                    and not any(
+                        t.source_state == tkey[0] and t.target_state == tkey[1] for t in transitions
+                    )
+                ):
+                    transitions.append(
+                        IRTransition(
+                            source_state=gedge.source_hash,
+                            target_state=gedge.target_hash,
+                            trigger_action=gedge.trigger_label or gedge.edge_kind,
+                            epistemic_status=EpistemicStatus.OBSERVED,
+                            evidence_refs=[gedge.source_url, gedge.target_url],
+                        )
+                    )
+
         # Learn a passive Mealy machine via AALpy RPNI when sufficient trace data exists
         aalpy_dot: str | None = None
         if len(rpni_traces) >= 2:
@@ -222,8 +259,8 @@ class BehavioralInferenceEngine:
             except Exception:
                 aalpy_dot = None
 
-        # Infer entities and validation/status rules from endpoints
-        entities = self._infer_entities(network_report.endpoints, ev_by_net_id)
+        # Infer entities and validation/status rules from endpoints, forms, SSR payloads & sections
+        entities = self._infer_entities(network_report.endpoints, ev_by_net_id, discovery=discovery)
         rules = self._infer_baseline_rules(
             network_report.events, network_report.endpoints, ev_by_net_id
         )
@@ -259,9 +296,33 @@ class BehavioralInferenceEngine:
 
     @staticmethod
     def _infer_entities(
-        endpoints: list[APIEndpoint], ev_by_net_id: dict[str, str]
+        endpoints: list[APIEndpoint],
+        ev_by_net_id: dict[str, str],
+        *,
+        discovery: DiscoveryResult | None = None,
     ) -> list[IREntity]:
         by_name: dict[str, IREntity] = {}
+
+        def _merge_entity(ent_name: str, fields: list[IRField], refs: list[str]) -> None:
+            if not fields:
+                return
+            if ent_name not in by_name:
+                by_name[ent_name] = IREntity(
+                    name=ent_name,
+                    fields=fields,
+                    epistemic_status=EpistemicStatus.INFERRED,
+                    evidence_refs=refs,
+                )
+            else:
+                existing_names = {f.name for f in by_name[ent_name].fields}
+                for fld in fields:
+                    if fld.name not in existing_names:
+                        by_name[ent_name].fields.append(fld)
+                        existing_names.add(fld.name)
+                by_name[ent_name].evidence_refs = sorted(
+                    set(by_name[ent_name].evidence_refs + refs)
+                )
+
         for ep in endpoints:
             if ep.method not in {"POST", "GET", "PUT", "PATCH"}:
                 continue
@@ -272,31 +333,22 @@ class BehavioralInferenceEngine:
 
             resp_fields = _schema_to_fields(resp_rec)
             req_fields = _schema_to_fields(req_rec)
-            # Merge response record fields with request payload fields cleanly
+            # Merge response record fields, request fields, and query parameters cleanly
             merged_fields: list[IRField] = list(resp_fields)
             seen_f = {f.name for f in merged_fields}
             for rf in req_fields:
                 if rf.name not in seen_f:
                     merged_fields.append(rf)
                     seen_f.add(rf.name)
+            for qk in ep.query_params:
+                if qk not in seen_f:
+                    merged_fields.append(IRField(name=qk, field_type="string", required=False))
+                    seen_f.add(qk)
 
             if not merged_fields:
                 continue
             refs = [ev_by_net_id[eid] for eid in ep.evidence_event_ids if eid in ev_by_net_id]
-            if name not in by_name:
-                by_name[name] = IREntity(
-                    name=name,
-                    fields=merged_fields,
-                    epistemic_status=EpistemicStatus.INFERRED,
-                    evidence_refs=refs,
-                )
-            else:
-                existing_names = {f.name for f in by_name[name].fields}
-                for f in merged_fields:
-                    if f.name not in existing_names:
-                        by_name[name].fields.append(f)
-                        existing_names.add(f.name)
-                by_name[name].evidence_refs = sorted(set(by_name[name].evidence_refs + refs))
+            _merge_entity(name, merged_fields, refs)
 
             # Infer normalized child sub-entities for nested arrays of objects (e.g. line_items)
             for fname, fmeta in (resp_rec.get("properties") or {}).items():
@@ -314,13 +366,107 @@ class BehavioralInferenceEngine:
                             child_fields.insert(
                                 0, IRField(name=fk_name, field_type="integer", required=True)
                             )
-                        if child_fields and child_name not in by_name:
-                            by_name[child_name] = IREntity(
-                                name=child_name,
-                                fields=child_fields,
-                                epistemic_status=EpistemicStatus.INFERRED,
-                                evidence_refs=refs,
+                        _merge_entity(child_name, child_fields, refs)
+
+        if discovery is not None:
+            for page in discovery.pages:
+                controls_by_id = {c.control_id: c for c in page.controls}
+                # Form-driven entity inference
+                for form in page.forms:
+                    f_fields: list[IRField] = []
+                    for fid in form.field_ids:
+                        ctrl = controls_by_id.get(fid)
+                        if ctrl is None:
+                            continue
+                        fname = (
+                            ctrl.attributes.get("name")
+                            or ctrl.attributes.get("id")
+                            or ctrl.name
+                            or ctrl.control_id
+                        )
+                        clean = "".join(
+                            ch if ch.isalnum() or ch == "_" else "_" for ch in fname.strip()
+                        ).strip("_")
+                        if not clean:
+                            continue
+                        it = (ctrl.input_type or "").lower()
+                        ftype: Literal[
+                            "string", "integer", "number", "boolean", "array", "object", "unknown"
+                        ] = (
+                            "boolean"
+                            if ctrl.kind in {ControlKind.CHECKBOX, ControlKind.SWITCH}
+                            else (
+                                "number"
+                                if ctrl.kind == ControlKind.SLIDER or it in {"number", "range"}
+                                else ("integer" if it == "integer" else "string")
                             )
+                        )
+                        f_fields.append(IRField(name=clean, field_type=ftype, required=False))
+                    if f_fields:
+                        ent_n = _entity_name_from_path(form.action or page.route_path or "/form")
+                        _merge_entity(ent_n, f_fields, [page.snapshot_id])
+
+                # SSR JSON-LD / __NEXT_DATA__ entity inference
+                for sp in page.structured_payloads:
+                    if not isinstance(sp, dict) or sp.get("source") not in {"json_ld", "next_data"}:
+                        continue
+                    data = sp.get("data")
+                    if isinstance(data, dict):
+                        raw_type = str(data.get("@type") or "").strip()
+                        ent_n = raw_type.capitalize() if raw_type.isalpha() else ""
+                        if not ent_n:
+                            for k, v in data.items():
+                                if isinstance(v, list) and v and isinstance(v[0], dict):
+                                    ent_n = _entity_name_from_path(f"/{k}")
+                                    data = v[0]
+                                    break
+                        if ent_n:
+                            s_fields: list[IRField] = []
+                            for k, v in list(data.items())[:12]:
+                                if str(k).startswith("@"):
+                                    continue
+                                ft: Literal[
+                                    "string",
+                                    "integer",
+                                    "number",
+                                    "boolean",
+                                    "array",
+                                    "object",
+                                    "unknown",
+                                ] = (
+                                    "boolean"
+                                    if isinstance(v, bool)
+                                    else (
+                                        "integer"
+                                        if isinstance(v, int)
+                                        else (
+                                            "number"
+                                            if isinstance(v, float)
+                                            else (
+                                                "array"
+                                                if isinstance(v, list)
+                                                else ("object" if isinstance(v, dict) else "string")
+                                            )
+                                        )
+                                    )
+                                )
+                                s_fields.append(IRField(name=str(k), field_type=ft, required=False))
+                            _merge_entity(ent_n, s_fields, [page.snapshot_id])
+
+            # Content/route collection entity fallback when website has rich UI sections/routes
+            if not by_name and discovery.pages:
+                content_fields = [
+                    IRField(name="title", field_type="string", required=True),
+                    IRField(name="route_path", field_type="string", required=True),
+                    IRField(name="summary", field_type="string", required=False),
+                    IRField(name="href", field_type="string", required=False),
+                ]
+                _merge_entity(
+                    "CatalogItem",
+                    content_fields,
+                    [p.snapshot_id for p in discovery.pages[:5]],
+                )
+
         return list(by_name.values())
 
     @staticmethod

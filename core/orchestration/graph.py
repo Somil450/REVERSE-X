@@ -619,10 +619,15 @@ class ReverseXWorkflowRunner:
         ctx = await self._ensure_runtime(state)
         net_engine: NetworkIntelligenceEngine = ctx["net"]
         actions = [ActionRecord.model_validate(a) for a in state.get("action_records", [])]
+        disc = DiscoveryResult.model_validate(
+            state.get("discovery_result")
+            or {"target_url": state["target_url"], "strategy": "priority"}
+        )
         report = net_engine.analyze(
             title=state.get("project_id", "Target"),
             target_url=state["target_url"],
             action_records=actions,
+            inferred_endpoints=disc.inferred_endpoints,
         )
         return {**cp, "network_report": report.model_dump(mode="json")}
 
@@ -630,6 +635,10 @@ class ReverseXWorkflowRunner:
         cp = await self._checkpoint(state, "behavioral_model_construction")
         actions = [ActionRecord.model_validate(a) for a in state.get("action_records", [])]
         net_report = NetworkIntelligenceReport.model_validate(state.get("network_report") or {})
+        disc = DiscoveryResult.model_validate(
+            state.get("discovery_result")
+            or {"target_url": state["target_url"], "strategy": "priority"}
+        )
         builder = BehavioralInferenceEngine(self._evidence)
         ir = builder.build_ir(
             project_id=state["project_id"],
@@ -637,10 +646,18 @@ class ReverseXWorkflowRunner:
             target_url=state["target_url"],
             actions=actions,
             network_report=net_report,
+            discovery=disc,
         )
         primary_ep = next(
-            (ep for ep in net_report.endpoints if ep.method in {"POST", "PUT", "PATCH"}),
-            net_report.endpoints[0] if net_report.endpoints else None,
+            (
+                ep
+                for ep in net_report.endpoints
+                if ep.method in {"POST", "PUT", "PATCH"} and ep.observed_count > 0
+            ),
+            next(
+                (ep for ep in net_report.endpoints if ep.observed_count > 0),
+                net_report.endpoints[0] if net_report.endpoints else None,
+            ),
         )
         rule_target = (
             f"{primary_ep.method} {primary_ep.path_template}"
@@ -696,7 +713,9 @@ class ReverseXWorkflowRunner:
         )
         # Generate schema-matched candidate experiments from observed request fields
         candidates = list(state.get("candidate_experiments", []))
-        if not candidates and any(ep.method == "POST" for ep in net_report.endpoints):
+        if not candidates and any(
+            ep.method == "POST" and ep.observed_count > 0 for ep in net_report.endpoints
+        ):
             sample_body: dict[str, Any] = {}
             for ob in observations:
                 if isinstance(ob.get("inputs"), dict) and ob["inputs"]:

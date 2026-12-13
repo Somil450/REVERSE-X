@@ -11,6 +11,7 @@ from core.synthesis.db_generator import (
     SQLAlchemyPersistenceGenerator,
     _entity_name_from_path_hint,
     _safe_identifier,
+    _table_name,
 )
 
 
@@ -516,6 +517,102 @@ class FastAPIBackendGenerator:
                     ],
                 }
             )
+
+        # Synthesize independent CRUD + search/pagination routes for every inferred DB entity
+        for ent_name_raw in entity_models if isinstance(entity_models, list) else []:
+            ent_key = str(ent_name_raw).lower()
+            crud_orm_cls = entity_orm_map.get(ent_key)
+            tbl = _table_name(str(ent_name_raw))
+            if not crud_orm_cls:
+                continue
+            coll_path = f"/api/{tbl}"
+            item_path = f"/api/{tbl}/{{item_id}}"
+            if ("GET", coll_path) not in seen_routes:
+                seen_routes.add(("GET", coll_path))
+                fn_list = f"crud_list_{tbl}"
+                service_lines.extend(
+                    [
+                        f"def {fn_list}("
+                        "db: Session, q: str = '', limit: int = 50, offset: int = 0"
+                        ") -> dict[str, Any]:",
+                        f"    rows = db.query(models.{crud_orm_cls}).all()",
+                        "    items = ["
+                        "{c.name: getattr(r, c.name) for c in r.__table__.columns} for r in rows"
+                        "]",
+                        "    if q:",
+                        "        ql = q.lower()",
+                        "        items = ["
+                        "it for it in items if any(ql in str(v).lower() for v in it.values())"
+                        "]",
+                        "    return {'items': items[offset : offset + limit], 'total': len(items)}",
+                        "",
+                    ]
+                )
+                route_lines.extend(
+                    [
+                        f"@router.get('{coll_path}')",
+                        f"def route_{fn_list}("
+                        "q: str = '', limit: int = 50, offset: int = 0, "
+                        "db: Session = Depends(get_db)"
+                        ") -> dict[str, Any]:",
+                        f"    return services.{fn_list}(db, q=q, limit=limit, offset=offset)",
+                        "",
+                    ]
+                )
+            if ("POST", coll_path) not in seen_routes:
+                seen_routes.add(("POST", coll_path))
+                fn_create = f"crud_create_{tbl}"
+                service_lines.extend(
+                    [
+                        f"def {fn_create}(db: Session, payload: dict[str, Any]) -> dict[str, Any]:",
+                        f"    valid_cols = {{c.name for c in models.{crud_orm_cls}.__table__.columns "
+                        "if c.name not in {'id', 'created_at'}}",
+                        "    kwargs = {k: v for k, v in payload.items() if k in valid_cols}",
+                        f"    row = models.{crud_orm_cls}(**kwargs)",
+                        "    db.add(row)",
+                        "    db.commit()",
+                        "    db.refresh(row)",
+                        "    return {c.name: getattr(row, c.name) for c in row.__table__.columns}",
+                        "",
+                    ]
+                )
+                route_lines.extend(
+                    [
+                        f"@router.post('{coll_path}', status_code=201)",
+                        f"def route_{fn_create}("
+                        "payload: dict[str, Any] = Body(default={}), "
+                        "db: Session = Depends(get_db)"
+                        ") -> dict[str, Any]:",
+                        f"    return services.{fn_create}(db, payload)",
+                        "",
+                    ]
+                )
+            if ("GET", item_path) not in seen_routes and (
+                "GET",
+                f"/api/{tbl}/{{id}}",
+            ) not in seen_routes:
+                seen_routes.add(("GET", item_path))
+                fn_get = f"crud_get_{tbl}"
+                service_lines.extend(
+                    [
+                        f"def {fn_get}(db: Session, item_id: int) -> dict[str, Any]:",
+                        f"    row = db.get(models.{crud_orm_cls}, item_id)",
+                        "    if row is None:",
+                        "        raise HTTPException(status_code=404, detail='Record not found')",
+                        "    return {c.name: getattr(row, c.name) for c in row.__table__.columns}",
+                        "",
+                    ]
+                )
+                route_lines.extend(
+                    [
+                        f"@router.get('{item_path}')",
+                        f"def route_{fn_get}("
+                        "item_id: int, db: Session = Depends(get_db)"
+                        ") -> dict[str, Any]:",
+                        f"    return services.{fn_get}(db, item_id)",
+                        "",
+                    ]
+                )
 
         # Explicit 501 stub routes for unresolved unknowns
         for uidx, unk in enumerate(ir.unknowns):

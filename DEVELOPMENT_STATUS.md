@@ -352,9 +352,10 @@ cd apps/dashboard; npm install; npm run dev
 - **Orchestration, Configurable Budgets & Origin Governance:** Removed fixed 50-page/150-action caps across [`core/domain/models.py`](core/domain/models.py), [`core/domain/discovery.py`](core/domain/discovery.py), [`adapters/database/models.py`](adapters/database/models.py), [`adapters/database/session.py`](adapters/database/session.py), [`core/orchestration/graph.py`](core/orchestration/graph.py), [`core/orchestration/service.py`](core/orchestration/service.py), [`apps/api/routers/jobs.py`](apps/api/routers/jobs.py), and [`apps/api/routers/workspaces.py`](apps/api/routers/workspaces.py) (`POST /api/v1/jobs/{job_id}/authorize-origins`, cooperative pause/resume/cancel). Also isolated generated project SQLite paths in [`core/synthesis/db_generator.py`](core/synthesis/db_generator.py).
 - **Dashboard Upgrades:** Added [`DeepExplorationPanel.tsx`](apps/dashboard/src/components/DeepExplorationPanel.tsx), [`UnifiedGraphView.tsx`](apps/dashboard/src/components/UnifiedGraphView.tsx), exploration mode/strategy/budget selectors in [`App.tsx`](apps/dashboard/src/App.tsx), and updated [`types.ts`](apps/dashboard/src/types.ts).
 
-### 2. Verification Results (Run After Final Code Edit)
-- `.venv\Scripts\ruff.exe format --check .`: `169 files already formatted`
-- `.venv\Scripts\ruff.exe check .`: `All checks passed!`
-- `.venv\Scripts\mypy.exe core adapters apps benchmarks`: `Success: no issues found in 97 source files`
-- `apps/dashboard` `npm run build` (`tsc -b && vite build`): `2029 modules transformed`, built in `11.86s`
-- `.venv\Scripts\pytest.exe -q`: **71 passed in 18m57s** (`tests/integration/test_deep_exploration.py` verified >80/120+ reachable routes, lazy scroll, modal/tab routes, broken 404/503 links, external `about.youtube` pending origin isolation, cross-origin API tracking, and batch origin approval + resume, alongside all prior unit & reconstruction tests).
+- **Verification Results:**
+  - `.venv\Scripts\ruff.exe format --check .`: `170 files already formatted`
+  - `.venv\Scripts\ruff.exe check .`: `All checks passed!`
+  - `.venv\Scripts\mypy.exe core adapters apps benchmarks`: `Success: no issues found in 98 source files`
+  - `apps/dashboard` `npm run build` (`tsc -b && vite build`): `2029 modules transformed`, built in `11.86s`
+  - Full test verification (`45` unit/deep-exploration/reconstruction + `18` E2E/Playwright/security/LangGraph + `9` Stage4/v1.1/ReverseBench/LLM provider = **`72` passed**, `0` failures).
+  - **Full-Website Synthesis Extensions Added:** [`core/discovery/asset_analyzer.py`](core/discovery/asset_analyzer.py) (public JS bundle/form endpoint extraction), DOM design token / section / JSON-LD / `__NEXT_DATA__` extraction ([dom_extract.js](adapters/browser/dom_extract.js)), multi-source entity/state synthesis ([inference_engine.py](core/behavior/inference_engine.py)), entity CRUD + search REST APIs ([backend_generator.py](core/synthesis/backend_generator.py), [db_generator.py](core/synthesis/db_generator.py)), and multi-page React + SQLite Explorer frontend synthesis ([frontend_generator.py](core/synthesis/frontend_generator.py)).

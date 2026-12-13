@@ -10,6 +10,7 @@ from urllib.parse import urljoin, urlparse
 
 import networkx as nx
 
+from core.discovery.asset_analyzer import analyze_public_assets
 from core.discovery.frontier import ExplorationFrontier, canonicalize_url
 from core.discovery.origin_classifier import (
     OriginTracker,
@@ -469,6 +470,7 @@ class DiscoveryEngine:
                 discovered_origins=origins.list_all(),
                 failed_pages=failed_pages,
                 route_patterns=frontier.pattern_counts,
+                inferred_endpoints=[],
                 telemetry=telemetry,
             )
 
@@ -751,7 +753,14 @@ class DiscoveryEngine:
             if stop_reason in {"paused", "cancelled"}:
                 break
 
-        return _build_snapshot_result(stop_reason)
+        final_res = _build_snapshot_result(stop_reason)
+        if final_res.pages:
+            final_res.inferred_endpoints = await analyze_public_assets(
+                final_res.pages,
+                self._policy,
+                fetch_bundles=hasattr(self._browser, "scroll_page"),
+            )
+        return final_res
 
     @staticmethod
     def _compute_graph_metrics(graph: nx.DiGraph) -> dict[str, Any]:

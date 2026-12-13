@@ -1,5 +1,6 @@
 """Database and persistence reconstruction from Behavioral IR entities and dependencies."""
 
+import keyword
 from pathlib import Path
 
 from core.domain.behavior import BehavioralIR, IREntity, IRField
@@ -38,6 +39,8 @@ _TYPE_TO_PY = {
 def _safe_identifier(name: str) -> str:
     cleaned = "".join(ch if ch.isalnum() or ch == "_" else "_" for ch in name.strip())
     if not cleaned or cleaned[0].isdigit():
+        cleaned = f"f_{cleaned}"
+    if keyword.iskeyword(cleaned) or cleaned in {"metadata", "registry"}:
         cleaned = f"f_{cleaned}"
     return cleaned
 
@@ -158,9 +161,14 @@ def get_db() -> Iterator[Session]:
 
         created_files: list[str] = []
 
+        seen_tables: set[str] = set()
         for ent in entities:
-            cls_name = _safe_identifier(ent.name).capitalize()
+            cls_base = _safe_identifier(ent.name).capitalize()
             tbl_name = _table_name(ent.name)
+            if tbl_name in seen_tables:
+                continue
+            seen_tables.add(tbl_name)
+            cls_name = cls_base
             model_lines.append("")
             model_lines.append(f"class {cls_name}ORM(Base):")
             model_lines.append(f'    __tablename__ = "{tbl_name}"')
@@ -173,7 +181,7 @@ def get_db() -> Iterator[Session]:
             er_lines.append(f"    {tbl_name.upper()} {{")
             er_lines.append("        int id PK")
 
-            seen_cols = {"id"}
+            seen_cols = {"id", "created_at"}
             seed_kwargs: list[str] = []
 
             for f in ent.fields:

@@ -319,6 +319,79 @@
     hasNextData = Boolean(window.__NEXT_DATA__);
   } catch (_) {}
 
+  const themeTokens = {};
+  try {
+    const bodyStyle = document.body ? window.getComputedStyle(document.body) : null;
+    if (bodyStyle) {
+      themeTokens.backgroundColor = bodyStyle.backgroundColor || '';
+      themeTokens.textColor = bodyStyle.color || '';
+      themeTokens.fontFamily = bodyStyle.fontFamily || '';
+    }
+    const headerEl = document.querySelector('header, nav, [role="banner"]');
+    if (headerEl) {
+      themeTokens.headerBg = window.getComputedStyle(headerEl).backgroundColor || '';
+    }
+    const accentEl = document.querySelector('button, [role="button"], a[href]');
+    if (accentEl) {
+      const ast = window.getComputedStyle(accentEl);
+      themeTokens.accentColor =
+        ast.backgroundColor && ast.backgroundColor !== 'rgba(0, 0, 0, 0)'
+          ? ast.backgroundColor
+          : ast.color || '';
+    }
+  } catch (_) {}
+
+  const sections = [];
+  try {
+    const secNodes = Array.from(
+      document.querySelectorAll('main h1, main h2, main h3, article, section, h1, h2')
+    ).slice(0, 24);
+    const seenSec = new Set();
+    for (const node of secNodes) {
+      const heading = (
+        (node.querySelector ? node.querySelector('h1,h2,h3,a')?.innerText : null) ||
+        node.innerText ||
+        ''
+      )
+        .trim()
+        .split('\n')[0]
+        .slice(0, 120);
+      if (!heading || seenSec.has(heading)) continue;
+      seenSec.add(heading);
+      const summary = (node.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 220);
+      const linkEl = node.tagName.toLowerCase() === 'a' ? node : node.querySelector?.('a[href]');
+      sections.push({
+        heading,
+        summary,
+        href: linkEl ? linkEl.getAttribute('href') || '' : '',
+      });
+    }
+  } catch (_) {}
+
+  const structuredPayloads = [];
+  try {
+    for (const sNode of Array.from(
+      document.querySelectorAll('script[type="application/ld+json"]')
+    ).slice(0, 4)) {
+      try {
+        const parsed = JSON.parse((sNode.textContent || '').slice(0, 12000));
+        if (parsed && typeof parsed === 'object') {
+          structuredPayloads.push({ source: 'json_ld', data: parsed });
+        }
+      } catch (_) {}
+    }
+    if (window.__NEXT_DATA__ && typeof window.__NEXT_DATA__ === 'object') {
+      const pp = window.__NEXT_DATA__?.props?.pageProps;
+      if (pp && typeof pp === 'object') {
+        structuredPayloads.push({ source: 'next_data', data: pp });
+      }
+    }
+    const metaDesc = document.querySelector('meta[name="description"]')?.getAttribute('content');
+    if (metaDesc) {
+      themeTokens.metaDescription = metaDesc.slice(0, 240);
+    }
+  } catch (_) {}
+
   const structureTokens = Array.from(allNodes)
     .slice(0, 120)
     .map((el) => {
@@ -333,6 +406,9 @@
     dom_depth: document.body ? maxDepth(document.body, 1) : 1,
     dom_node_count: allNodes.length,
     structure_tokens: structureTokens,
+    theme_tokens: themeTokens,
+    sections,
+    structured_payloads: structuredPayloads,
     text_excerpt: textExcerpt,
     controls,
     forms,

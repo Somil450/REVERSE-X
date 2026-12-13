@@ -7,11 +7,20 @@ from typing import Any
 from core.domain.behavior import BehavioralIR
 from core.domain.discovery import ControlKind, DiscoveryResult
 from core.domain.network import NetworkIntelligenceReport
-from core.synthesis.db_generator import _safe_identifier
+from core.synthesis.db_generator import _safe_identifier, _table_name
+
+
+def _valid_css_color(val: str | None, fallback: str) -> str:
+    if not val:
+        return fallback
+    cleaned = val.strip()
+    if cleaned in {"transparent", "rgba(0, 0, 0, 0)", "inherit", "initial"}:
+        return fallback
+    return cleaned
 
 
 class ReactFrontendGenerator:
-    """Synthesizes an independently authored React + TypeScript + Vite frontend."""
+    """Synthesizes an independently authored multi-page React + TypeScript + Vite frontend."""
 
     @property
     def target_framework(self) -> str:
@@ -28,20 +37,43 @@ class ReactFrontendGenerator:
         output_dir.mkdir(parents=True, exist_ok=True)
         src_dir = output_dir / "src"
         api_dir = src_dir / "api"
+        data_dir = src_dir / "data"
         components_dir = src_dir / "components"
-        api_dir.mkdir(parents=True, exist_ok=True)
-        components_dir.mkdir(parents=True, exist_ok=True)
+        styles_dir = src_dir / "styles"
+        for d in (api_dir, data_dir, components_dir, styles_dir):
+            d.mkdir(parents=True, exist_ok=True)
 
-        # Extract representative computed style tokens from discovered pages
+        # Extract representative design tokens from discovered pages
         primary_bg = "#0f172a"
         primary_fg = "#f8fafc"
+        header_bg = "#1e293b"
+        accent_color = "#06b6d4"
         font_family = "system-ui, -apple-system, sans-serif"
+        meta_desc = ""
         for page in discovery.pages:
-            for ctrl in page.controls:
-                if ctrl.computed_style.get("fontFamily"):
-                    font_family = ctrl.computed_style["fontFamily"]
-                    break
-            break
+            t = page.theme_tokens or {}
+            primary_bg = _valid_css_color(t.get("backgroundColor"), primary_bg)
+            primary_fg = _valid_css_color(t.get("textColor"), primary_fg)
+            header_bg = _valid_css_color(t.get("headerBg"), header_bg)
+            accent_color = _valid_css_color(t.get("accentColor"), accent_color)
+            if t.get("fontFamily"):
+                font_family = t["fontFamily"]
+            if t.get("metaDescription") and not meta_desc:
+                meta_desc = t["metaDescription"]
+            if t:
+                break
+        if font_family == "system-ui, -apple-system, sans-serif":
+            for page in discovery.pages:
+                for ctrl in page.controls:
+                    if ctrl.computed_style.get("fontFamily"):
+                        font_family = ctrl.computed_style["fontFamily"]
+                        break
+                break
+
+        site_title = (
+            next((p.title for p in discovery.pages if p.title), "")
+            or f"Reconstructed App — {ir.project_id}"
+        )
 
         package_json = {
             "name": f"reconstructed-{_safe_identifier(ir.project_id).lower()}",
@@ -94,7 +126,7 @@ export default defineConfig({
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Reconstructed App — {ir.project_id}</title>
+    <title>{site_title}</title>
   </head>
   <body>
     <div id="root"></div>
@@ -106,6 +138,8 @@ export default defineConfig({
         theme_css = f""":root {{
   --bg-surface: {primary_bg};
   --fg-primary: {primary_fg};
+  --bg-header: {header_bg};
+  --accent-primary: {accent_color};
   --font-base: {font_family};
 }}
 body {{
@@ -114,14 +148,46 @@ body {{
   background: var(--bg-surface);
   color: var(--fg-primary);
 }}
-.rx-container {{ max-width: 960px; margin: 0 auto; padding: 2rem; }}
-.rx-card {{ border: 1px solid #334155; border-radius: 10px; padding: 1.25rem; margin-bottom: 1rem; background: #1e293b; }}
-.rx-btn {{ background: #06b6d4; color: #0f172a; border: none; padding: 0.5rem 1rem; border-radius: 6px; font-weight: 600; cursor: pointer; }}
-.rx-input {{ background: #0f172a; color: #f8fafc; border: 1px solid #475569; border-radius: 6px; padding: 0.45rem 0.75rem; width: 100%; box-sizing: border-box; }}
-.rx-error {{ color: #fda4af; font-size: 0.875rem; margin-top: 0.5rem; }}
+.rx-header {{
+  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+  background: var(--bg-header);
+  padding: 0.9rem 1.5rem;
+}}
+.rx-container {{ max-width: 1120px; margin: 0 auto; padding: 1.5rem; }}
+.rx-card {{
+  border: 1px solid rgba(148, 163, 184, 0.25);
+  border-radius: 10px;
+  padding: 1.25rem;
+  margin-bottom: 1rem;
+  background: rgba(15, 23, 42, 0.08);
+}}
+.rx-grid {{
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.85rem;
+}}
+.rx-btn {{
+  background: var(--accent-primary);
+  color: #0f172a;
+  border: none;
+  padding: 0.5rem 0.95rem;
+  border-radius: 6px;
+  font-weight: 600;
+  cursor: pointer;
+}}
+.rx-input {{
+  background: rgba(15, 23, 42, 0.06);
+  color: inherit;
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  border-radius: 6px;
+  padding: 0.45rem 0.75rem;
+  width: 100%;
+  box-sizing: border-box;
+}}
+.rx-error {{ color: #e11d48; font-size: 0.875rem; margin-top: 0.5rem; }}
 """
 
-        # Build typed API client pointing STRICTLY to reconstructed backend (VITE_BACKEND_URL or localhost:8001)
+        # Build typed API client pointing STRICTLY to reconstructed backend
         client_lines = [
             "/* Independent API client wired exclusively to the reconstructed backend. */",
             "",
@@ -156,6 +222,7 @@ body {{
                     "fnName": fn_name,
                     "method": ep.method,
                     "path": ep.path_template,
+                    "epistemicStatus": ep.epistemic_status.value,
                     "fields": props,
                 }
             )
@@ -169,7 +236,6 @@ body {{
                     f"apiRequest('{ep.method}', '{ep.path_template.replace('{id}', '1')}', payload);"
                 )
 
-        # Map correlated selectors/labels to endpoint indices
         corr_by_sel: dict[str, int] = {}
         ep_index_by_sig = {f"{ep['method']} {ep['path']}": ep["id"] for ep in endpoint_specs}
         for corr in network_report.correlations:
@@ -178,11 +244,20 @@ body {{
                 if sig in ep_index_by_sig:
                     corr_by_sel[corr.element_identifier] = int(ep_index_by_sig[sig])
 
-        # Build interactive App.tsx from discovered pages/controls & correlated endpoints
         routes_meta = [
             {
                 "route": p.route_path,
                 "title": p.title or p.route_path,
+                "sections": list(p.sections or [])[:12],
+                "links": [
+                    {
+                        "label": c.name or c.text or c.href or "",
+                        "href": c.href or "",
+                        "zone": c.attributes.get("zone", "main"),
+                    }
+                    for c in p.controls
+                    if c.visible and c.kind in {ControlKind.LINK, ControlKind.MENU_ITEM} and c.href
+                ][:18],
                 "controls": [
                     {
                         "id": c.control_id,
@@ -194,25 +269,41 @@ body {{
                         "max": c.max_value,
                     }
                     for c in p.controls
-                    if c.visible and c.kind != ControlKind.LINK
-                ][:20],
+                    if c.visible and c.kind not in {ControlKind.LINK, ControlKind.MENU_ITEM}
+                ][:24],
             }
-            for p in discovery.pages
-        ] or [{"route": "/", "title": "Home", "controls": []}]
+            for p in discovery.pages[:40]
+        ] or [{"route": "/", "title": "Home", "sections": [], "links": [], "controls": []}]
 
-        app_tsx = f"""import {{ useState }} from "react";
-import {{ apiRequest }} from "./api/client";
+        entities_meta = [
+            {
+                "name": ent.name,
+                "table": _table_name(ent.name),
+                "crudPath": f"/api/{_table_name(ent.name)}",
+                "fields": [
+                    {"name": _safe_identifier(f.name), "type": f.field_type, "required": f.required}
+                    for f in ent.fields
+                ],
+            }
+            for ent in ir.entities
+        ]
 
-interface EndpointSpec {{
+        blueprint_ts = f"""/* Reconstructed structural blueprint observed across discovered pages. */
+
+export interface EndpointSpec {{
   id: number;
+  fnName: string;
   method: string;
   path: string;
+  epistemicStatus: string;
   fields: string[];
 }}
 
-interface RouteSpec {{
+export interface RouteSpec {{
   route: string;
   title: string;
+  sections: Array<{{ heading: string; summary: string; href: string }}>;
+  links: Array<{{ label: string; href: string; zone: string }}>;
   controls: Array<{{
     id: string;
     kind: string;
@@ -224,127 +315,405 @@ interface RouteSpec {{
   }}>;
 }}
 
-const ROUTES: RouteSpec[] = {json.dumps(routes_meta, indent=2)};
-const ENDPOINTS: EndpointSpec[] = {json.dumps(endpoint_specs, indent=2)};
+export interface EntitySpec {{
+  name: string;
+  table: string;
+  crudPath: string;
+  fields: Array<{{ name: string; type: string; required: boolean }}>;
+}}
 
-export default function App() {{
+export const SITE_TITLE = {json.dumps(site_title)};
+export const SITE_DESCRIPTION = {json.dumps(meta_desc)};
+export const TECHNOLOGIES: string[] = {json.dumps([t.name for t in discovery.technologies])};
+export const ROUTES: RouteSpec[] = {json.dumps(routes_meta, indent=2)};
+export const ENTITIES: EntitySpec[] = {json.dumps(entities_meta, indent=2)};
+export const ENDPOINTS: EndpointSpec[] = {json.dumps(endpoint_specs, indent=2)};
+"""
+
+        entity_explorer_tsx = """import { useEffect, useState } from "react";
+import { apiRequest } from "../api/client";
+import { ENTITIES } from "../data/blueprint";
+
+export default function EntityExplorer() {
+  const [selectedIdx, setSelectedIdx] = useState(0);
+  const [searchQ, setSearchQ] = useState("");
+  const [rows, setRows] = useState<Array<Record<string, unknown>>>([]);
+  const [newRow, setNewRow] = useState<Record<string, string>>({});
+  const [err, setErr] = useState<string | null>(null);
+
+  const entity = ENTITIES[selectedIdx];
+
+  async function fetchRows() {
+    if (!entity) return;
+    setErr(null);
+    try {
+      const qParam = searchQ ? `?q=${encodeURIComponent(searchQ)}` : "";
+      const res = await apiRequest<{ items?: Array<Record<string, unknown>> }>(
+        "GET",
+        `${entity.crudPath}${qParam}`
+      );
+      setRows(res.items ?? []);
+    } catch (e) {
+      setErr(e instanceof Error ? e.message : "Failed to load entity records");
+    }
+  }
+
+  useEffect(() => {
+    void fetchRows();
+  }, [selectedIdx]);
+
+  async function createRecord(e: React.FormEvent) {
+    e.preventDefault();
+    if (!entity) return;
+    setErr(null);
+    const payload: Record<string, unknown> = {};
+    for (const f of entity.fields) {
+      if (f.name === "id") continue;
+      const raw = newRow[f.name];
+      if (raw !== undefined && raw !== "") {
+        payload[f.name] =
+          f.type === "integer"
+            ? parseInt(raw, 10)
+            : f.type === "number"
+              ? parseFloat(raw)
+              : f.type === "boolean"
+                ? raw === "true"
+                : raw;
+      }
+    }
+    try {
+      await apiRequest("POST", entity.crudPath, payload);
+      setNewRow({});
+      await fetchRows();
+    } catch (error) {
+      setErr(error instanceof Error ? error.message : "Create failed");
+    }
+  }
+
+  if (ENTITIES.length === 0) {
+    return <p>No relational entities inferred for this target yet.</p>;
+  }
+
+  return (
+    <div style={{ display: "grid", gap: "1rem" }}>
+      <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+        {ENTITIES.map((ent, idx) => (
+          <button
+            key={ent.table}
+            className="rx-btn"
+            style={{ opacity: idx === selectedIdx ? 1 : 0.55 }}
+            onClick={() => setSelectedIdx(idx)}
+          >
+            {ent.name} ({ent.fields.length} cols)
+          </button>
+        ))}
+      </div>
+
+      {entity && (
+        <>
+          <div style={{ display: "flex", gap: "0.5rem" }}>
+            <input
+              className="rx-input"
+              placeholder={`Search ${entity.table}...`}
+              value={searchQ}
+              onChange={(e) => setSearchQ(e.target.value)}
+            />
+            <button className="rx-btn" onClick={() => void fetchRows()}>
+              Query
+            </button>
+          </div>
+
+          <form onSubmit={createRecord} className="rx-grid">
+            {entity.fields
+              .filter((f) => f.name !== "id")
+              .slice(0, 6)
+              .map((f) => (
+                <input
+                  key={f.name}
+                  className="rx-input"
+                  placeholder={`${f.name} (${f.type})`}
+                  value={newRow[f.name] ?? ""}
+                  onChange={(e) => setNewRow({ ...newRow, [f.name]: e.target.value })}
+                />
+              ))}
+            <button type="submit" className="rx-btn">
+              Insert Row
+            </button>
+          </form>
+
+          {err && <div className="rx-error">{err}</div>}
+
+          <div style={{ overflowX: "auto" }}>
+            <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "0.85rem" }}>
+              <thead>
+                <tr>
+                  {Object.keys(rows[0] ?? { id: 1 }).map((col) => (
+                    <th
+                      key={col}
+                      style={{
+                        textAlign: "left",
+                        borderBottom: "1px solid rgba(148,163,184,0.3)",
+                        padding: "0.4rem",
+                      }}
+                    >
+                      {col}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((r, i) => (
+                  <tr key={i}>
+                    {Object.keys(rows[0] ?? { id: 1 }).map((col) => (
+                      <td
+                        key={col}
+                        style={{
+                          borderBottom: "1px solid rgba(148,163,184,0.15)",
+                          padding: "0.4rem",
+                        }}
+                      >
+                        {String(r[col] ?? "")}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </>
+      )}
+    </div>
+  );
+}
+"""
+
+        app_tsx = """import { useState } from "react";
+import { apiRequest } from "./api/client";
+import EntityExplorer from "./components/EntityExplorer";
+import {
+  ENDPOINTS,
+  ROUTES,
+  SITE_DESCRIPTION,
+  SITE_TITLE,
+  TECHNOLOGIES,
+  type EndpointSpec,
+} from "./data/blueprint";
+
+export default function App() {
   const [activeRoute, setActiveRoute] = useState<string>(ROUTES[0]?.route ?? "/");
-  const [formState, setFormState] = useState<Record<string, unknown>>({{}});
+  const [studioTab, setStudioTab] = useState<"ui" | "backend">("ui");
+  const [formState, setFormState] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<unknown>(null);
 
   const currentView = ROUTES.find((r) => r.route === activeRoute) ?? ROUTES[0];
 
-  async function invokeEndpoint(ep: EndpointSpec) {{
+  async function invokeEndpoint(ep: EndpointSpec) {
     setLoading(true);
     setError(null);
-    try {{
-      const path = ep.path.replace("{{id}}", "1");
+    try {
+      const path = ep.path.replace("{id}", "1").replace("{item_id}", "1");
       const data = await apiRequest(ep.method, path, formState);
       setResult(data);
-    }} catch (err) {{
+    } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed");
-    }} finally {{
+    } finally {
       setLoading(false);
-    }}
-  }}
+    }
+  }
 
   return (
-    <div className="rx-container">
-      <header style={{{{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "1.5rem" }}}}>
-        <h1>Reconstructed Application</h1>
-        <nav style={{{{ display: "flex", gap: "0.5rem" }}}}>
-          {{ROUTES.map((r) => (
+    <div>
+      <header className="rx-header">
+        <div
+          className="rx-container"
+          style={{
+            padding: 0,
+            display: "flex",
+            flexWrap: "wrap",
+            justifyContent: "space-between",
+            alignItems: "center",
+            gap: "0.75rem",
+          }}
+        >
+          <div>
+            <h1 style={{ margin: 0, fontSize: "1.2rem" }}>{SITE_TITLE}</h1>
+            {SITE_DESCRIPTION && (
+              <p style={{ margin: "0.2rem 0 0", fontSize: "0.8rem", opacity: 0.8 }}>
+                {SITE_DESCRIPTION}
+              </p>
+            )}
+          </div>
+          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
             <button
-              key={{r.route}}
               className="rx-btn"
-              style={{{{ opacity: r.route === activeRoute ? 1 : 0.6 }}}}
-              onClick={{() => setActiveRoute(r.route)}}
+              style={{ opacity: studioTab === "ui" ? 1 : 0.6 }}
+              onClick={() => setStudioTab("ui")}
             >
-              {{r.title}}
+              Reconstructed UI ({ROUTES.length} routes)
             </button>
-          ))}}
-        </nav>
+            <button
+              className="rx-btn"
+              style={{ opacity: studioTab === "backend" ? 1 : 0.6 }}
+              onClick={() => setStudioTab("backend")}
+            >
+              Backend & SQLite Studio ({ENDPOINTS.length} APIs)
+            </button>
+          </div>
+        </div>
       </header>
 
-      <section className="rx-card">
-        <h2>{{currentView?.title}}</h2>
-        <div style={{{{ display: "grid", gap: "0.75rem" }}}}>
-          {{currentView?.controls.map((ctrl) => (
-            <div key={{ctrl.id}}>
-              <label style={{{{ display: "block", marginBottom: "0.25rem", fontSize: "0.875rem" }}}}>
-                {{ctrl.label}}
-              </label>
-              {{ctrl.kind === "switch" || ctrl.kind === "checkbox" ? (
-                <input
-                  type="checkbox"
-                  checked={{Boolean(formState[ctrl.label])}}
-                  onChange={{(e) => setFormState({{ ...formState, [ctrl.label]: e.target.checked }})}}
-                />
-              ) : ctrl.kind === "slider" ? (
-                <input
-                  type="range"
-                  min={{ctrl.min ?? 0}}
-                  max={{ctrl.max ?? 100}}
-                  value={{Number(formState[ctrl.label] ?? ctrl.min ?? 0)}}
-                  onChange={{(e) => setFormState({{ ...formState, [ctrl.label]: Number(e.target.value) }})}}
-                />
-              ) : ctrl.kind === "dropdown" ? (
-                <select
-                  className="rx-input"
-                  value={{String(formState[ctrl.label] ?? ctrl.options[0] ?? "")}}
-                  onChange={{(e) => setFormState({{ ...formState, [ctrl.label]: e.target.value }})}}
-                >
-                  {{ctrl.options.map((opt) => (
-                    <option key={{opt}} value={{opt}}>{{opt}}</option>
-                  ))}}
-                </select>
-              ) : ctrl.kind === "button" ? (
-                <button
-                  className="rx-btn"
-                  disabled={{loading}}
-                  onClick={{() => {{
-                    const ep =
-                      ENDPOINTS.find((item) => item.id === ctrl.targetEndpointId) ??
-                      ENDPOINTS[0];
-                    if (ep) void invokeEndpoint(ep);
-                  }}}}
-                >
-                  {{ctrl.label}}
-                </button>
-              ) : (
-                <input
-                  className="rx-input"
-                  value={{String(formState[ctrl.label] ?? "")}}
-                  onChange={{(e) => setFormState({{ ...formState, [ctrl.label]: e.target.value }})}}
-                />
-              )}}
-            </div>
-          ))}}
-        </div>
-      </section>
-
-      <section className="rx-card">
-        <h3>Backend Operations</h3>
-        <div style={{{{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}}}>
-          {{ENDPOINTS.map((ep) => (
-            <button key={{ep.id}} className="rx-btn" disabled={{loading}} onClick={{() => void invokeEndpoint(ep)}}>
-              {{ep.method}} {{ep.path}}
+      <main className="rx-container">
+        <nav
+          style={{
+            display: "flex",
+            gap: "0.5rem",
+            flexWrap: "wrap",
+            marginBottom: "1.25rem",
+          }}
+        >
+          {ROUTES.slice(0, 14).map((r) => (
+            <button
+              key={r.route}
+              className="rx-btn"
+              style={{ opacity: r.route === activeRoute ? 1 : 0.6 }}
+              onClick={() => {
+                setActiveRoute(r.route);
+                setStudioTab("ui");
+              }}
+            >
+              {r.title || r.route}
             </button>
-          ))}}
-        </div>
-        {{loading && <p>Executing request against reconstructed backend...</p>}}
-        {{error && <div className="rx-error">Error: {{error}}</div>}}
-        {{result !== null && (
-          <pre style={{{{ marginTop: "1rem", overflowX: "auto" }}}}>
-            {{JSON.stringify(result, null, 2)}}
-          </pre>
-        )}}
-      </section>
+          ))}
+        </nav>
+
+        {TECHNOLOGIES.length > 0 && (
+          <div style={{ marginBottom: "1rem", fontSize: "0.8rem", opacity: 0.85 }}>
+            Detected Stack: {TECHNOLOGIES.join(" · ")}
+          </div>
+        )}
+
+        {studioTab === "ui" ? (
+          <>
+            {currentView && currentView.sections.length > 0 && (
+              <section className="rx-card">
+                <h2 style={{ marginTop: 0 }}>{currentView.title} — Extracted Sections</h2>
+                <div className="rx-grid">
+                  {currentView.sections.map((sec, i) => (
+                    <div key={i} className="rx-card" style={{ marginBottom: 0 }}>
+                      <h3 style={{ margin: "0 0 0.4rem", fontSize: "1rem" }}>{sec.heading}</h3>
+                      <p style={{ margin: 0, fontSize: "0.85rem", opacity: 0.85 }}>
+                        {sec.summary}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <section className="rx-card">
+              <h2 style={{ marginTop: 0 }}>
+                {currentView?.title} — Interactive Controls ({currentView?.controls.length ?? 0})
+              </h2>
+              <div style={{ display: "grid", gap: "0.75rem" }}>
+                {currentView?.controls.map((ctrl) => (
+                  <div key={ctrl.id}>
+                    <label style={{ display: "block", marginBottom: "0.25rem", fontSize: "0.875rem" }}>
+                      {ctrl.label}
+                    </label>
+                    {ctrl.kind === "switch" || ctrl.kind === "checkbox" || ctrl.kind === "radio" ? (
+                      <input
+                        type="checkbox"
+                        checked={Boolean(formState[ctrl.label])}
+                        onChange={(e) =>
+                          setFormState({ ...formState, [ctrl.label]: e.target.checked })
+                        }
+                      />
+                    ) : ctrl.kind === "slider" ? (
+                      <input
+                        type="range"
+                        min={ctrl.min ?? 0}
+                        max={ctrl.max ?? 100}
+                        value={Number(formState[ctrl.label] ?? ctrl.min ?? 0)}
+                        onChange={(e) =>
+                          setFormState({ ...formState, [ctrl.label]: Number(e.target.value) })
+                        }
+                      />
+                    ) : ctrl.kind === "dropdown" ? (
+                      <select
+                        className="rx-input"
+                        value={String(formState[ctrl.label] ?? ctrl.options[0] ?? "")}
+                        onChange={(e) =>
+                          setFormState({ ...formState, [ctrl.label]: e.target.value })
+                        }
+                      >
+                        {ctrl.options.map((opt) => (
+                          <option key={opt} value={opt}>
+                            {opt}
+                          </option>
+                        ))}
+                      </select>
+                    ) : ctrl.kind === "button" || ctrl.kind === "tab" ? (
+                      <button
+                        className="rx-btn"
+                        disabled={loading}
+                        onClick={() => {
+                          const ep =
+                            ENDPOINTS.find((item) => item.id === ctrl.targetEndpointId) ??
+                            ENDPOINTS[0];
+                          if (ep) void invokeEndpoint(ep);
+                        }}
+                      >
+                        {ctrl.label}
+                      </button>
+                    ) : (
+                      <input
+                        className="rx-input"
+                        value={String(formState[ctrl.label] ?? "")}
+                        onChange={(e) =>
+                          setFormState({ ...formState, [ctrl.label]: e.target.value })
+                        }
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+            </section>
+          </>
+        ) : (
+          <section className="rx-card">
+            <h2 style={{ marginTop: 0 }}>Reconstructed SQLite Persistence Explorer</h2>
+            <EntityExplorer />
+          </section>
+        )}
+
+        <section className="rx-card">
+          <h3>Reconstructed Backend API Operations</h3>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+            {ENDPOINTS.map((ep) => (
+              <button
+                key={ep.id}
+                className="rx-btn"
+                disabled={loading}
+                onClick={() => void invokeEndpoint(ep)}
+              >
+                {ep.method} {ep.path} [{ep.epistemicStatus}]
+              </button>
+            ))}
+          </div>
+          {loading && <p>Executing request against reconstructed backend...</p>}
+          {error && <div className="rx-error">Error: {error}</div>}
+          {result !== null && (
+            <pre style={{ marginTop: "1rem", overflowX: "auto" }}>
+              {JSON.stringify(result, null, 2)}
+            </pre>
+          )}
+        </section>
+      </main>
     </div>
   );
-}}
+}
 """
 
         main_tsx = """import { StrictMode } from "react";
@@ -367,10 +736,10 @@ createRoot(document.getElementById("root")!).render(
         )
         (output_dir / "vite.config.ts").write_text(vite_config, encoding="utf-8")
         (output_dir / "index.html").write_text(index_html, encoding="utf-8")
-        styles_dir = src_dir / "styles"
-        styles_dir.mkdir(parents=True, exist_ok=True)
         (styles_dir / "theme.css").write_text(theme_css, encoding="utf-8")
         (api_dir / "client.ts").write_text("\n".join(client_lines) + "\n", encoding="utf-8")
+        (data_dir / "blueprint.ts").write_text(blueprint_ts, encoding="utf-8")
+        (components_dir / "EntityExplorer.tsx").write_text(entity_explorer_tsx, encoding="utf-8")
         (src_dir / "App.tsx").write_text(app_tsx, encoding="utf-8")
         (src_dir / "main.tsx").write_text(main_tsx, encoding="utf-8")
 
@@ -378,6 +747,7 @@ createRoot(document.getElementById("root")!).render(
             "framework": self.target_framework,
             "routes_generated": len(routes_meta),
             "endpoints_wired": len(endpoint_specs),
+            "entities_wired": len(entities_meta),
             "files": [
                 "package.json",
                 "tsconfig.json",
@@ -385,6 +755,8 @@ createRoot(document.getElementById("root")!).render(
                 "index.html",
                 "src/styles/theme.css",
                 "src/api/client.ts",
+                "src/data/blueprint.ts",
+                "src/components/EntityExplorer.tsx",
                 "src/App.tsx",
                 "src/main.tsx",
             ],

@@ -145,6 +145,7 @@ class NetworkIntelligenceEngine:
         title: str,
         target_url: str,
         action_records: list[ActionRecord],
+        inferred_endpoints: list[dict[str, Any]] | None = None,
     ) -> NetworkIntelligenceReport:
         """Synthesize endpoint inventory, correlations, dependency graph, and draft OpenAPI."""
         events_by_id = {ev.event_id: ev for ev in self._events}
@@ -236,6 +237,30 @@ class NetworkIntelligenceEngine:
                         state_changed=act.observable_changes.state_hash_changed,
                     )
                 )
+
+        # Merge inferred public JS bundle / HTML form endpoints if not already observed live
+        for hint in inferred_endpoints or []:
+            h_method = str(hint.get("method", "GET")).upper()
+            h_path = str(hint.get("path_template", "")).strip()
+            if not h_path:
+                continue
+            h_key = (h_method, h_path)
+            if h_key not in ep_map:
+                ep_map[h_key] = APIEndpoint(
+                    method=h_method,
+                    path_template=h_path,
+                    base_url=hint.get("base_url"),
+                    epistemic_status=EpistemicStatus.INFERRED,
+                    observed_count=0,
+                    request_schema=dict(hint.get("request_schema") or {}),
+                    evidence_event_ids=[str(hint.get("evidence_ref", ""))]
+                    if hint.get("evidence_ref")
+                    else [],
+                )
+            else:
+                req_s = dict(hint.get("request_schema") or {})
+                if req_s and not ep_map[h_key].request_schema:
+                    ep_map[h_key].request_schema = req_s
 
         endpoints = sorted(ep_map.values(), key=lambda e: (e.path_template, e.method))
         dependencies = self._infer_dependencies(api_events, endpoints)
