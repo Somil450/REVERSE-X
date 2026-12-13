@@ -144,7 +144,10 @@ async def start_reconstructed_preview(
     svc: AnalysisExecutionService = Depends(get_exec_service),
 ) -> dict[str, Any]:
     """Build and start a live local preview of the reconstructed backend and React UI."""
-    return await svc.start_preview(job_id)
+    try:
+        return await svc.start_preview(job_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
 
 
 @router.get("/api/v1/jobs/{job_id}/preview")

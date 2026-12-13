@@ -202,7 +202,7 @@ class IsolatedSandboxRunner:
         for key in _SAFE_ENV_KEYS:
             if key in os.environ:
                 env[key] = os.environ[key]
-        env["DATABASE_URL"] = f"sqlite:///{db_path.as_posix()}"
+        env["DATABASE_URL"] = f"sqlite:///{db_path.resolve().as_posix()}"
         env["PYTHONDONTWRITEBYTECODE"] = "1"
         env["PYTHONNOUSERSITE"] = "1"
         return env

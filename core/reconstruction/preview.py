@@ -21,6 +21,8 @@ logger = get_logger(__name__)
 
 _NODE_ENV_KEYS = (
     "PATH",
+    "COMSPEC",
+    "PATHEXT",
     "SYSTEMROOT",
     "WINDIR",
     "TEMP",
@@ -209,6 +211,7 @@ class ReconstructedPreviewManager:
         endpoints_count: int = 0,
         routes_count: int = 0,
     ) -> dict[str, Any]:
+        project_dir = project_dir.resolve()
         backend_dir = project_dir / "backend"
         frontend_dir = project_dir / "frontend"
         scan = scan_directory(backend_dir)
@@ -222,7 +225,7 @@ class ReconstructedPreviewManager:
         self.stop(job_id)
 
         backend_port = _free_port()
-        db_file = backend_dir / "sandbox_preview.db"
+        db_file = (backend_dir / "sandbox_preview.db").resolve()
         env_be = IsolatedSandboxRunner.build_scrubbed_env(db_path=db_file)
 
         # Seed synthetic records safely so UI EntityExplorer displays sample rows
