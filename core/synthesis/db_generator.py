@@ -247,6 +247,10 @@ def get_db() -> Iterator[Session]:
                 )
 
         seed_lines.append("        db.commit()")
+        seed_lines.append("")
+        seed_lines.append("")
+        seed_lines.append("if __name__ == '__main__':")
+        seed_lines.append("    seed_synthetic_data()")
         er_lines.append("```")
 
         (output_dir / "database.py").write_text(database_py, encoding="utf-8")

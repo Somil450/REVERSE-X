@@ -27,6 +27,8 @@ from core.exceptions import NotFoundError, PolicyViolationError
 from core.logging import get_logger
 from core.network.correlator import NetworkIntelligenceEngine
 from core.orchestration.graph import ReverseXGraphState, ReverseXWorkflowRunner
+from core.reconstruction.preview import ReconstructedPreviewManager
+from core.security.code_scanner import scan_directory
 from core.security.guardrails import SecurityAuditLogger
 from core.security.policy import SecurityPolicyEngine
 
@@ -81,6 +83,7 @@ class AnalysisExecutionService:
         self._running_tasks: dict[str, asyncio.Task[dict[str, Any]]] = {}
         self._control_signals: dict[str, Literal["continue", "pause", "cancel"]] = {}
         self._resume_contexts: dict[str, dict[str, Any]] = {}
+        self.preview_manager = ReconstructedPreviewManager()
 
     def request_pause(self, job_id: str) -> None:
         self._control_signals[job_id] = "pause"
@@ -91,8 +94,60 @@ class AnalysisExecutionService:
     def request_resume(self, job_id: str) -> None:
         self._control_signals[job_id] = "continue"
 
+    def resolve_disk_reconstruction(self, project_id: str, job_id: str) -> dict[str, Any] | None:
+        """Recover generated project metadata from disk if workspace cache restarted."""
+        pdir = self._settings.generated_projects_dir / project_id
+        if not pdir.is_dir():
+            return None
+        backend_dir = pdir / "backend"
+        scan = scan_directory(backend_dir) if backend_dir.is_dir() else None
+        exact_zip = self._settings.artifacts_dir / f"{project_id}_{job_id}.zip"
+        if not exact_zip.is_file():
+            matches = sorted(self._settings.artifacts_dir.glob(f"{project_id}_*.zip"))
+            exact_zip = matches[-1] if matches else exact_zip
+        return {
+            "project_dir": str(pdir),
+            "archive_path": str(exact_zip) if exact_zip.is_file() else "",
+            "static_scan_passed": scan.passed if scan is not None else False,
+            "static_scan_violations": scan.violations if scan is not None else [],
+        }
+
+    async def start_preview(self, job_id: str) -> dict[str, Any]:
+        """Launch isolated live backend & Vite frontend preview for a reconstructed job."""
+        job = await self._jobs.get(job_id)
+        if job is None:
+            raise NotFoundError(f"Analysis job {job_id} not found")
+        ws = self.get_workspace(job_id)
+        recon = ws.get("reconstruction") or self.resolve_disk_reconstruction(job.project_id, job_id)
+        if not isinstance(recon, dict) or not recon.get("project_dir"):
+            raise NotFoundError("No reconstructed project artifacts exist for this job")
+        from pathlib import Path
+
+        pdir = Path(str(recon["project_dir"]))
+        if not pdir.is_dir():
+            raise NotFoundError("Reconstructed project directory not found on disk")
+        ir = ws.get("behavioral_ir") or {}
+        net = ws.get("network_report") or {}
+        disc = ws.get("discovery") or {}
+        return await self.preview_manager.start(
+            job_id=job_id,
+            project_dir=pdir,
+            entities_count=len(ir.get("entities", [])),
+            endpoints_count=len(net.get("endpoints", [])),
+            routes_count=len(disc.get("pages", [])),
+        )
+
+    def get_preview(self, job_id: str) -> dict[str, Any]:
+        return self.preview_manager.get_status(job_id)
+
+    def stop_preview(self, job_id: str) -> dict[str, Any]:
+        return self.preview_manager.stop(job_id)
+
+    def stop_all_previews(self) -> None:
+        self.preview_manager.stop_all()
+
     def get_workspace(self, job_id: str) -> dict[str, Any]:
-        return self._workspaces.get(
+        base = self._workspaces.get(
             job_id,
             {
                 "job_id": job_id,
@@ -119,6 +174,7 @@ class AnalysisExecutionService:
                 ],
             },
         )
+        return {**base, "preview": self.preview_manager.get_status(job_id)}
 
     def start_job_background(self, job_id: str) -> None:
         """Schedule autonomous analysis asynchronously if not already running."""

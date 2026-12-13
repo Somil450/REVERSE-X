@@ -73,7 +73,7 @@ def target_app() -> Iterator[str]:
 
 
 async def test_end_to_end_job_execution_workspace_and_export(
-    target_app: str, tmp_path: Path
+    target_app: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     db_file = tmp_path / "e2e.db"
     cfg = Settings(
@@ -133,5 +133,20 @@ async def test_end_to_end_job_execution_workspace_and_export(
             metrics = client.get("/api/v1/system/metrics").json()
             assert metrics["total_projects"] == 1
             assert metrics["total_jobs"] == 1
+
+            # Launch live preview runtime (fast backend verification without network npm fetch)
+            import httpx
+
+            monkeypatch.setattr("core.reconstruction.preview.shutil.which", lambda _name: None)
+            prev_start = client.post(f"/api/v1/jobs/{job_id}/preview/start")
+            assert prev_start.status_code == 200
+            prev_data = prev_start.json()
+            assert prev_data["status"] == "backend_only"
+            assert prev_data["backend_url"]
+            assert len(prev_data["architecture_map"]) == 3
+            health_r = httpx.get(f"{prev_data['backend_url']}/health", timeout=3.0)
+            assert health_r.status_code == 200
+            assert client.get(f"/api/v1/jobs/{job_id}/preview").json()["status"] == "backend_only"
+            assert client.post(f"/api/v1/jobs/{job_id}/preview/stop").json()["status"] == "stopped"
     finally:
         await db_mgr.dispose()

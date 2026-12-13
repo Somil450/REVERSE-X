@@ -565,7 +565,10 @@ class SCAREV3Controller:
                                 int(o["status_code"]),
                             )
                         )
-                        if ok_ref >= ok_cur:
+                        all_resolved = bool(intervals) and all(
+                            iv.resolved_exact for iv in intervals
+                        )
+                        if ok_ref > ok_cur or (ok_ref >= ok_cur and all_resolved):
                             chosen = refined_spec
 
         # Phase 2C: Multi-step Decimal rounding & precision discrimination on residual budget

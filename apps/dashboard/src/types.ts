@@ -350,4 +350,23 @@ export interface JobWorkspace {
     reason: string;
   }>;
   generated_files: string[];
+  preview?: PreviewStatus | null;
+}
+
+export interface PreviewStatus {
+  job_id: string;
+  status: "stopped" | "starting" | "running" | "backend_only" | "failed";
+  backend_url: string | null;
+  docs_url: string | null;
+  frontend_url: string | null;
+  error: string | null;
+  entities_count: number;
+  endpoints_count: number;
+  routes_count: number;
+  architecture_map: Array<{
+    layer: string;
+    description: string;
+    files: string[];
+    live_url: string | null;
+  }>;
 }

@@ -170,7 +170,11 @@ class BoundaryDiscoveryEngine:
             cache[key] = s
             return s
 
-        anchor_reserve = 2 if (not is_integer and budget >= 6) else 0
+        anchor_reserve = (
+            2
+            if (not is_integer and budget >= 6)
+            else (1 if (not is_integer and budget >= 4) else 0)
+        )
         while (hi_s.x - lo_s.x) > tol and probes_used < max(1, budget - anchor_reserve):
             cand = z3_interior_probe(
                 lo_s.x,
@@ -224,33 +228,40 @@ class BoundaryDiscoveryEngine:
             valid_anchors = [
                 a for a in anchor_candidates if lo_s.x - self._eps <= a <= hi_s.x + self._eps
             ]
-            if valid_anchors and probes_used + 2 <= budget and (hi_s.x - lo_s.x) <= 1.5:
+            if valid_anchors and probes_used < budget and (hi_s.x - lo_s.x) <= 2.0:
                 b = min(
                     valid_anchors,
                     key=lambda v: (
+                        0 if round(v, 4) in cache else 1,
                         0
                         if abs(v - round(v)) < 1e-6
                         else (1 if abs(v - round(v, 1)) < 1e-6 else 2),
                         abs(v - (lo_s.x + hi_s.x) / 2.0),
                     ),
                 )
-                s_at_b = await _query(b)
-                if _same_pricing_family(s_at_b.regime, hi_s.regime, s_at_b.x, hi_s.x):
-                    s_below = await _query(round(b - self._eps, 4))
-                    if _same_pricing_family(s_below.regime, lo_s.regime, s_below.x, lo_s.x):
-                        lo_s = s_below
-                        hi_s = s_at_b
-                        resolved_exact = True
-                        operator = "<" if hi_s.regime[0] == "rejected" else ">="
-                        resolved_val = b
-                else:
-                    s_above = await _query(round(b + self._eps, 4))
-                    if _same_pricing_family(s_above.regime, hi_s.regime, s_above.x, hi_s.x):
-                        lo_s = s_at_b
-                        hi_s = s_above
-                        resolved_exact = True
-                        operator = "<=" if lo_s.regime[0] == "accepted" else ">"
-                        resolved_val = b
+                need_b = 0 if round(b, 4) in cache else 1
+                if probes_used + need_b + 1 <= budget:
+                    s_at_b = await _query(b)
+                    if _same_pricing_family(s_at_b.regime, hi_s.regime, s_at_b.x, hi_s.x):
+                        below_k = round(b - self._eps, 4)
+                        if probes_used + (0 if below_k in cache else 1) <= budget:
+                            s_below = await _query(below_k)
+                            if _same_pricing_family(s_below.regime, lo_s.regime, s_below.x, lo_s.x):
+                                lo_s = s_below
+                                hi_s = s_at_b
+                                resolved_exact = True
+                                operator = "<" if hi_s.regime[0] == "rejected" else ">="
+                                resolved_val = b
+                    else:
+                        above_k = round(b + self._eps, 4)
+                        if probes_used + (0 if above_k in cache else 1) <= budget:
+                            s_above = await _query(above_k)
+                            if _same_pricing_family(s_above.regime, hi_s.regime, s_above.x, hi_s.x):
+                                lo_s = s_at_b
+                                hi_s = s_above
+                                resolved_exact = True
+                                operator = "<=" if lo_s.regime[0] == "accepted" else ">"
+                                resolved_val = b
 
             if not resolved_exact and (hi_s.x - lo_s.x) <= tol:
                 resolved_exact = True
@@ -264,10 +275,31 @@ class BoundaryDiscoveryEngine:
         inferred_rate: float | None = None
         inferred_fixed: float | None = None
         if hi_s.regime[0] == "positive_discount":
-            inferred_rate = float(hi_s.regime[1])
             high_pts = [
                 s for s in cache.values() if s.x >= hi_s.x and s.regime[0] == "positive_discount"
             ]
+            same_family_pts = [
+                s for s in high_pts if _same_pricing_family(hi_s.regime, s.regime, hi_s.x, s.x)
+            ]
+            cand_rates = sorted(
+                {
+                    round(float(s.regime[1]), prec)
+                    for s in (same_family_pts or [hi_s])
+                    for prec in (2, 3, 4)
+                },
+                key=lambda r: (
+                    sum(
+                        abs(round(s.x * r, 2) - float(s.output.get("discount", 0.0))) > 0.01
+                        for s in (same_family_pts or [hi_s])
+                    ),
+                    len(f"{r:.4f}".rstrip("0").rstrip(".")),
+                    sum(
+                        abs(s.x * r - float(s.output.get("discount", 0.0)))
+                        for s in (same_family_pts or [hi_s])
+                    ),
+                ),
+            )
+            inferred_rate = cand_rates[0] if cand_rates else float(hi_s.regime[1])
             if len(high_pts) >= 2:
                 rates = [
                     round(float(s.output.get("discount", 0.0)) / max(s.x, 1e-6), 4)

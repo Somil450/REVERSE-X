@@ -43,6 +43,26 @@ async def authorize_origins(
     return await svc.authorize_origins(job_id, payload.origins, resume=payload.resume)
 
 
+def _resolve_recon(
+    job_id: str, project_id: str, ws: dict[str, Any], svc: AnalysisExecutionService
+) -> dict[str, Any] | None:
+    recon = ws.get("reconstruction")
+    if isinstance(recon, dict) and recon.get("project_dir"):
+        return recon
+    return svc.resolve_disk_reconstruction(project_id, job_id)
+
+
+def _is_exportable_source(rel: str) -> bool:
+    parts = rel.split("/")
+    if any(p in {"node_modules", "dist", "__pycache__", ".pytest_cache"} for p in parts):
+        return False
+    fname = parts[-1]
+    return not (
+        fname.endswith(".db")
+        or fname in {"preview_backend.log", "preview_frontend.log", "sandbox.log"}
+    )
+
+
 @router.get("/api/v1/jobs/{job_id}/workspace")
 async def get_job_workspace(
     job_id: str,
@@ -55,17 +75,19 @@ async def get_job_workspace(
         raise NotFoundError(f"Analysis job {job_id} not found")
     ws = svc.get_workspace(job_id)
 
-    # Enumerate generated source files safely if reconstruction completed
+    # Enumerate generated source files safely if reconstruction completed (with disk fallback)
     files: list[str] = []
-    recon = ws.get("reconstruction")
-    if isinstance(recon, dict) and recon.get("project_dir"):
+    recon = _resolve_recon(job_id, job.project_id, ws, svc)
+    if recon is not None and recon.get("project_dir"):
+        ws = {**ws, "reconstruction": recon}
         pdir = Path(str(recon["project_dir"]))
         if pdir.exists():
-            files = sorted(
-                str(f.relative_to(pdir)).replace("\\", "/")
-                for f in pdir.rglob("*")
-                if f.is_file() and "sandbox_isolated.db" not in f.name
-            )
+            for f in pdir.rglob("*"):
+                if f.is_file():
+                    rel = str(f.relative_to(pdir)).replace("\\", "/")
+                    if _is_exportable_source(rel):
+                        files.append(rel)
+            files.sort()
     return {**ws, "job": job.model_dump(mode="json"), "generated_files": files}
 
 
@@ -73,11 +95,15 @@ async def get_job_workspace(
 async def read_generated_file(
     job_id: str,
     path: str,
+    repo: SQLAlchemyJobRepository = Depends(get_job_repo),
     svc: AnalysisExecutionService = Depends(get_exec_service),
 ) -> dict[str, str]:
     """Read a generated artifact file with strict path-traversal containment."""
+    job = await repo.get(job_id)
+    if job is None:
+        raise NotFoundError(f"Analysis job {job_id} not found")
     ws = svc.get_workspace(job_id)
-    recon = ws.get("reconstruction")
+    recon = _resolve_recon(job_id, job.project_id, ws, svc)
     if not isinstance(recon, dict) or not recon.get("project_dir"):
         raise NotFoundError("No reconstructed project artifacts exist for this job")
 
@@ -91,11 +117,15 @@ async def read_generated_file(
 @router.get("/api/v1/jobs/{job_id}/export")
 async def download_export_archive(
     job_id: str,
+    repo: SQLAlchemyJobRepository = Depends(get_job_repo),
     svc: AnalysisExecutionService = Depends(get_exec_service),
 ) -> FileResponse:
     """Download the complete reconstructed project archive (.zip)."""
+    job = await repo.get(job_id)
+    if job is None:
+        raise NotFoundError(f"Analysis job {job_id} not found")
     ws = svc.get_workspace(job_id)
-    recon = ws.get("reconstruction")
+    recon = _resolve_recon(job_id, job.project_id, ws, svc)
     if not isinstance(recon, dict) or not recon.get("archive_path"):
         raise HTTPException(status_code=404, detail="Export archive not yet generated")
     archive = Path(str(recon["archive_path"]))
@@ -106,6 +136,33 @@ async def download_export_archive(
         filename=archive.name,
         media_type="application/zip",
     )
+
+
+@router.post("/api/v1/jobs/{job_id}/preview/start")
+async def start_reconstructed_preview(
+    job_id: str,
+    svc: AnalysisExecutionService = Depends(get_exec_service),
+) -> dict[str, Any]:
+    """Build and start a live local preview of the reconstructed backend and React UI."""
+    return await svc.start_preview(job_id)
+
+
+@router.get("/api/v1/jobs/{job_id}/preview")
+async def get_reconstructed_preview(
+    job_id: str,
+    svc: AnalysisExecutionService = Depends(get_exec_service),
+) -> dict[str, Any]:
+    """Inspect status and URLs of a live reconstructed project preview."""
+    return svc.get_preview(job_id)
+
+
+@router.post("/api/v1/jobs/{job_id}/preview/stop")
+async def stop_reconstructed_preview(
+    job_id: str,
+    svc: AnalysisExecutionService = Depends(get_exec_service),
+) -> dict[str, Any]:
+    """Terminate running reconstructed backend and frontend preview servers."""
+    return svc.stop_preview(job_id)
 
 
 @router.get("/api/v1/system/metrics")

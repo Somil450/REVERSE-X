@@ -6,6 +6,7 @@ import {
   Compass,
   Cpu,
   Download,
+  ExternalLink,
   FlaskConical,
   Globe,
   Pause,
@@ -13,6 +14,7 @@ import {
   Plus,
   RefreshCw,
   ShieldCheck,
+  Square,
   Trash2,
   XCircle,
 } from "lucide-react";
@@ -21,7 +23,14 @@ import DeepExplorationPanel from "./components/DeepExplorationPanel";
 import IntelligenceCharts from "./components/IntelligenceCharts";
 import LiveStructurePanel from "./components/LiveStructurePanel";
 import StateGraphView from "./components/StateGraphView";
-import type { AnalysisJob, HealthStatus, JobWorkspace, Project, SystemMetrics } from "./types";
+import type {
+  AnalysisJob,
+  HealthStatus,
+  JobWorkspace,
+  PreviewStatus,
+  Project,
+  SystemMetrics,
+} from "./types";
 
 type WorkspaceTab =
   | "overview"
@@ -46,6 +55,8 @@ export default function App() {
   const [fileContent, setFileContent] = useState<string>("");
   const [liveFeed, setLiveFeed] = useState<string[]>([]);
   const [launchingProjectId, setLaunchingProjectId] = useState<string | null>(null);
+  const [preview, setPreview] = useState<PreviewStatus | null>(null);
+  const [startingPreview, setStartingPreview] = useState(false);
   const selectedFileRef = useRef<string | null>(null);
   selectedFileRef.current = selectedFile;
 
@@ -108,6 +119,7 @@ export default function App() {
       if (res.ok) {
         const data: JobWorkspace = await res.json();
         setWorkspace(data);
+        setPreview(data.preview ?? null);
         const curFile = selectedFileRef.current;
         const stillValid = curFile && data.generated_files.includes(curFile);
         if (data.generated_files.length > 0 && !stillValid) {
@@ -248,6 +260,36 @@ export default function App() {
     setSelectedJobId(nextJobId);
     await loadCore();
     await loadWorkspace(nextJobId);
+  }
+
+  async function handleStartPreview(jobId: string) {
+    setError(null);
+    setStartingPreview(true);
+    try {
+      const res = await fetch(`${API_BASE}/api/v1/jobs/${jobId}/preview/start`, {
+        method: "POST",
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        setError(data.message ?? data.detail ?? "Failed to launch reconstructed app");
+        return;
+      }
+      const data: PreviewStatus = await res.json();
+      setPreview(data);
+    } finally {
+      setStartingPreview(false);
+    }
+  }
+
+  async function handleStopPreview(jobId: string) {
+    setError(null);
+    const res = await fetch(`${API_BASE}/api/v1/jobs/${jobId}/preview/stop`, {
+      method: "POST",
+    });
+    if (res.ok) {
+      const data: PreviewStatus = await res.json();
+      setPreview(data);
+    }
   }
 
   async function handleDeleteProject(projectId: string) {
@@ -797,27 +839,148 @@ export default function App() {
 
         {tab === "reconstruction" && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
-              <span>
-                Static AST Safety Scan:{" "}
-                <strong
-                  className={
-                    workspace?.reconstruction?.static_scan_passed
-                      ? "text-emerald-400"
-                      : "text-amber-400"
-                  }
-                >
-                  {workspace?.reconstruction
-                    ? workspace.reconstruction.static_scan_passed
-                      ? "PASSED"
-                      : "FAILED"
-                    : "Not run"}
-                </strong>
-              </span>
-              <span className="font-mono text-slate-400">
-                Entities: {workspace?.behavioral_ir?.entities.length ?? 0}
-              </span>
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs">
+              <div className="flex flex-wrap items-center gap-4">
+                <span>
+                  Static AST Safety Scan:{" "}
+                  <strong
+                    className={
+                      workspace?.reconstruction?.static_scan_passed
+                        ? "text-emerald-400"
+                        : "text-amber-400"
+                    }
+                  >
+                    {workspace?.reconstruction
+                      ? workspace.reconstruction.static_scan_passed
+                        ? "PASSED"
+                        : "FAILED"
+                      : "Not run"}
+                  </strong>
+                </span>
+                <span className="font-mono text-slate-400">
+                  Entities: {workspace?.behavioral_ir?.entities.length ?? 0}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {selectedJobId &&
+                  workspace?.reconstruction?.project_dir &&
+                  (preview?.status === "running" || preview?.status === "backend_only" ? (
+                    <button
+                      onClick={() => void handleStopPreview(selectedJobId)}
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-rose-500/50 bg-rose-950/40 px-3 py-1.5 font-medium text-rose-200 hover:bg-rose-950/70"
+                    >
+                      <Square className="h-3.5 w-3.5" />
+                      Stop Live App
+                    </button>
+                  ) : (
+                    <button
+                      disabled={startingPreview}
+                      onClick={() => void handleStartPreview(selectedJobId)}
+                      className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                    >
+                      <Play className="h-3.5 w-3.5" />
+                      {startingPreview
+                        ? "Building & Starting App..."
+                        : "Run Reconstructed App"}
+                    </button>
+                  ))}
+
+                {selectedJobId && workspace?.reconstruction?.archive_path && (
+                  <a
+                    href={`${API_BASE}/api/v1/jobs/${selectedJobId}/export`}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-3.5 py-1.5 font-semibold text-slate-950 hover:bg-cyan-400"
+                  >
+                    <Download className="h-3.5 w-3.5" />
+                    Download .ZIP
+                  </a>
+                )}
+              </div>
             </div>
+
+            {preview && preview.status !== "stopped" && (
+              <section className="space-y-4 rounded-xl border border-emerald-500/40 bg-slate-900/80 p-5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-emerald-300">
+                      Live Reconstructed Full-Stack Runtime ({preview.status.toUpperCase()})
+                    </h3>
+                    <p className="mt-0.5 text-slate-400">
+                      Running independently on isolated localhost ports with seeded SQLite data
+                      — click any created file pill below to inspect how it works.
+                    </p>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    {preview.frontend_url && (
+                      <a
+                        href={preview.frontend_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded border border-emerald-500/40 bg-emerald-950/30 px-2.5 py-1 text-emerald-200 hover:bg-emerald-950/60"
+                      >
+                        Open UI ({preview.frontend_url})
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                    {preview.docs_url && (
+                      <a
+                        href={preview.docs_url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-950/30 px-2.5 py-1 text-cyan-200 hover:bg-cyan-950/60"
+                      >
+                        Open Backend Swagger (/docs)
+                        <ExternalLink className="h-3 w-3" />
+                      </a>
+                    )}
+                  </div>
+                </div>
+
+                {preview.error && (
+                  <div className="rounded border border-amber-500/40 bg-amber-950/30 p-2.5 text-amber-200">
+                    {preview.error}
+                  </div>
+                )}
+
+                {preview.architecture_map.length > 0 && (
+                  <div className="grid gap-3 md:grid-cols-3">
+                    {preview.architecture_map.map((item) => (
+                      <div
+                        key={item.layer}
+                        className="rounded-lg border border-slate-800 bg-slate-950/80 p-3"
+                      >
+                        <div className="font-semibold text-cyan-300">{item.layer}</div>
+                        <p className="mt-1 text-[11px] text-slate-400">{item.description}</p>
+                        <div className="mt-2 flex flex-wrap gap-1">
+                          {item.files.map((fp) => (
+                            <button
+                              key={fp}
+                              onClick={() => {
+                                if (selectedJobId) void loadFile(selectedJobId, fp);
+                              }}
+                              className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-200 hover:border-cyan-400"
+                            >
+                              {fp}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {preview.frontend_url && (
+                  <div className="overflow-hidden rounded-lg border border-slate-800 bg-slate-950">
+                    <iframe
+                      title="Live Reconstructed UI Preview"
+                      src={preview.frontend_url}
+                      className="h-[520px] w-full border-0"
+                    />
+                  </div>
+                )}
+              </section>
+            )}
+
             <CodeExplorer
               files={workspace?.generated_files ?? []}
               selectedPath={selectedFile}

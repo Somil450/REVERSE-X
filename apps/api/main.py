@@ -49,6 +49,7 @@ def create_app(
         logger.info("api_starting", app_name=cfg.app_name, env=cfg.app_env)
         yield
         logger.info("api_shutting_down")
+        app.state.exec_service.stop_all_previews()
         if db_manager is None:
             await managed_db.dispose()
 
