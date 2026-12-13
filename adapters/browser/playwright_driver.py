@@ -1,5 +1,6 @@
 """Playwright + CDP browser driver for autonomous UI/state discovery and interaction."""
 
+import contextlib
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any, Literal
@@ -188,6 +189,25 @@ class PlaywrightBrowserDriver:
         page = self._require_page()
         resp = await page.goto(validated, wait_until="domcontentloaded", timeout=timeout_ms)
         await page.wait_for_timeout(150)
+        # Wait briefly for networkidle/hydration only when DOM looks like an unmounted CSR/SPA shell
+        for _ in range(5):
+            needs_hydration = await page.evaluate(
+                """() => {
+                    const scripts = document.querySelectorAll('script').length;
+                    if (scripts === 0) return false;
+                    const interactive = document.querySelectorAll(
+                        'a[href], button, input, select, [role="button"]'
+                    ).length;
+                    const rawTxt = document.body ? document.body.innerText || '' : '';
+                    const txtLen = rawTxt.trim().length;
+                    return interactive < 2 && txtLen < 80;
+                }"""
+            )
+            if not needs_hydration:
+                break
+            with contextlib.suppress(Exception):
+                await page.wait_for_load_state("networkidle", timeout=400)
+            await page.wait_for_timeout(180)
         self._last_http_status = resp.status if resp is not None else None
         final_url = page.url
         self._last_redirected_from = validated if final_url != validated else None
@@ -219,11 +239,20 @@ class PlaywrightBrowserDriver:
         return await self.snapshot()
 
     async def fill_selector(
-        self, selector: str, value: str, *, timeout_ms: int = 5000
+        self, selector: str, value: str, *, timeout_ms: int = 5000, submit: bool = False
     ) -> PageSnapshot:
         page = self._require_page()
-        await page.locator(selector).first.fill(value, timeout=timeout_ms)
-        await page.wait_for_timeout(100)
+        loc = page.locator(selector).first
+        await loc.fill(value, timeout=timeout_ms)
+        if submit:
+            before_url = page.url
+            await loc.press("Enter", timeout=timeout_ms)
+            with contextlib.suppress(Exception):
+                await page.wait_for_load_state("networkidle", timeout=1000)
+            await page.wait_for_timeout(250)
+            await self._validate_current_page_origin(before_url)
+        else:
+            await page.wait_for_timeout(100)
         return await self.snapshot()
 
     async def select_option(

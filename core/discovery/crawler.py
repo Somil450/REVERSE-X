@@ -327,6 +327,27 @@ class DiscoveryEngine:
                 else:
                     return
             resolved = canonicalize_url(urljoin(source_url, cleaned))
+            if discovery_kind != "asset" and urlparse(resolved).path.lower().endswith(
+                (
+                    ".xml",
+                    ".xml.gz",
+                    ".gz",
+                    ".rss",
+                    ".atom",
+                    ".json",
+                    ".txt",
+                    ".pdf",
+                    ".zip",
+                    ".svg",
+                    ".png",
+                    ".jpg",
+                    ".jpeg",
+                    ".gif",
+                    ".webp",
+                    ".ico",
+                )
+            ):
+                return
             try:
                 self._policy.validate_url(resolved)
                 origins.record(
@@ -383,7 +404,15 @@ class DiscoveryEngine:
             except Exception:
                 pass
 
-            for sm_url in sitemap_candidates[:3]:
+            seen_sitemaps: set[str] = set()
+            enqueued_from_sm = 0
+            idx = 0
+            while idx < len(sitemap_candidates) and idx < 4 and enqueued_from_sm < 40:
+                sm_url = sitemap_candidates[idx]
+                idx += 1
+                if sm_url in seen_sitemaps:
+                    continue
+                seen_sitemaps.add(sm_url)
                 try:
                     self._policy.validate_url(sm_url)
                     internal_requests += 1
@@ -395,6 +424,14 @@ class DiscoveryEngine:
                     )
                     if sm_resp.status_code < 400:
                         for loc in _SITEMAP_LOC_RE.findall(sm_resp.text)[:200]:
+                            loc_path = urlparse(loc.strip()).path.lower()
+                            if loc_path.endswith((".xml", ".xml.gz")):
+                                if (
+                                    len(sitemap_candidates) < 6
+                                    and loc.strip() not in sitemap_candidates
+                                ):
+                                    sitemap_candidates.append(loc.strip())
+                                continue
                             _record_origin_and_enqueue(
                                 loc,
                                 depth=1,
@@ -402,6 +439,7 @@ class DiscoveryEngine:
                                 discovery_kind="sitemap",
                                 relationship="sitemap",
                             )
+                            enqueued_from_sm += 1
                 except Exception:
                     continue
 
@@ -643,6 +681,7 @@ class DiscoveryEngine:
                             ControlKind.TAB,
                             ControlKind.MENU_ITEM,
                             ControlKind.DROPDOWN,
+                            ControlKind.SEARCH,
                         }
                         and not self._policy.is_consequential_action(c.name or c.text)
                     ],
@@ -666,7 +705,16 @@ class DiscoveryEngine:
                     actions_attempted += 1
                     try:
                         await self._browser.navigate(target_url)
-                        if ctrl.kind == ControlKind.DROPDOWN and ctrl.options:
+                        if ctrl.kind == ControlKind.SEARCH and hasattr(
+                            self._browser, "fill_selector"
+                        ):
+                            try:
+                                after = await self._browser.fill_selector(  # type: ignore[call-arg]
+                                    ctrl.selector, "tutorial", submit=True
+                                )
+                            except TypeError:
+                                after = await self._browser.fill_selector(ctrl.selector, "tutorial")
+                        elif ctrl.kind == ControlKind.DROPDOWN and ctrl.options:
                             opt = next((o for o in ctrl.options if o.strip()), ctrl.options[0])
                             after = await self._browser.select_option(ctrl.selector, opt)
                         else:

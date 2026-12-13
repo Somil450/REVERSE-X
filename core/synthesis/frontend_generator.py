@@ -1,6 +1,7 @@
 """Independent React + TypeScript frontend synthesizer wired to the reconstructed backend."""
 
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -10,13 +11,107 @@ from core.domain.network import NetworkIntelligenceReport
 from core.synthesis.db_generator import _safe_identifier, _table_name
 
 
+def _parse_rgb(val: str | None) -> tuple[int, int, int] | None:
+    if not val:
+        return None
+    s = val.strip().lower()
+    if s in {"transparent", "rgba(0, 0, 0, 0)", "inherit", "initial"}:
+        return None
+    m_hex = re.fullmatch(r"#([0-9a-f]{6})", s)
+    if m_hex:
+        h = m_hex.group(1)
+        return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    m_rgb = re.match(r"rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)", s)
+    if m_rgb:
+        alpha = float(m_rgb.group(4)) if m_rgb.group(4) is not None else 1.0
+        if alpha <= 0.05:
+            return None
+        return (int(m_rgb.group(1)), int(m_rgb.group(2)), int(m_rgb.group(3)))
+    return None
+
+
+def _luminance(rgb: tuple[int, int, int]) -> float:
+    def _ch(v: int) -> float:
+        x = v / 255.0
+        return x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4
+
+    return 0.2126 * _ch(rgb[0]) + 0.7152 * _ch(rgb[1]) + 0.0722 * _ch(rgb[2])
+
+
 def _valid_css_color(val: str | None, fallback: str) -> str:
     if not val:
         return fallback
     cleaned = val.strip()
-    if cleaned in {"transparent", "rgba(0, 0, 0, 0)", "inherit", "initial"}:
+    if cleaned.lower() in {"transparent", "rgba(0, 0, 0, 0)", "inherit", "initial"}:
+        return fallback
+    if _parse_rgb(cleaned) is None and not cleaned.startswith("#"):
         return fallback
     return cleaned
+
+
+def _build_contrast_tokens(discovery: DiscoveryResult) -> dict[str, str]:
+    raw_bg: str | None = None
+    raw_fg: str | None = None
+    raw_hdr: str | None = None
+    raw_acc: str | None = None
+    font_family = "system-ui, -apple-system, sans-serif"
+    meta_desc = ""
+
+    for page in discovery.pages:
+        t = page.theme_tokens or {}
+        if not raw_bg:
+            cand = _valid_css_color(t.get("backgroundColor"), "")
+            if cand:
+                raw_bg = cand
+        if not raw_fg:
+            cand = _valid_css_color(t.get("textColor"), "")
+            if cand:
+                raw_fg = cand
+        if not raw_hdr:
+            cand = _valid_css_color(t.get("headerBg"), "")
+            if cand:
+                raw_hdr = cand
+        if not raw_acc:
+            cand = _valid_css_color(t.get("accentColor"), "")
+            rgb_acc = _parse_rgb(cand)
+            if cand and rgb_acc not in {(0, 0, 238), (85, 26, 139), (0, 0, 0), (255, 255, 255)}:
+                raw_acc = cand
+        if t.get("fontFamily"):
+            font_family = t["fontFamily"]
+        if t.get("metaDescription") and not meta_desc:
+            meta_desc = t["metaDescription"]
+
+    bg = raw_bg or "#0f172a"
+    bg_rgb = _parse_rgb(bg) or (15, 23, 42)
+    is_dark = _luminance(bg_rgb) < 0.45
+
+    fg_rgb = _parse_rgb(raw_fg)
+    if fg_rgb is None:
+        fg = "#f1f5f9" if is_dark else "#0f172a"
+    else:
+        fg_lum = _luminance(fg_rgb)
+        bg_lum = _luminance(bg_rgb)
+        contrast = (max(fg_lum, bg_lum) + 0.05) / (min(fg_lum, bg_lum) + 0.05)
+        fg = raw_fg if (contrast >= 4.5 and raw_fg) else ("#f1f5f9" if is_dark else "#0f172a")
+
+    hdr = raw_hdr or ("#1e293b" if is_dark else "#f8fafc")
+    acc = raw_acc or "#0284c7"
+    acc_rgb = _parse_rgb(acc) or (2, 132, 199)
+    acc_fg = "#0f172a" if _luminance(acc_rgb) > 0.45 else "#ffffff"
+
+    return {
+        "bg": bg,
+        "fg": fg,
+        "muted": "#94a3b8" if is_dark else "#475569",
+        "header": hdr,
+        "card": "rgba(255, 255, 255, 0.04)" if is_dark else "#ffffff",
+        "input": "rgba(255, 255, 255, 0.06)" if is_dark else "#f1f5f9",
+        "border": "rgba(148, 163, 184, 0.25)" if is_dark else "#cbd5e1",
+        "accent": acc,
+        "accent_fg": acc_fg,
+        "font": font_family,
+        "meta_desc": meta_desc,
+    }
 
 
 class ReactFrontendGenerator:
@@ -43,25 +138,9 @@ class ReactFrontendGenerator:
         for d in (api_dir, data_dir, components_dir, styles_dir):
             d.mkdir(parents=True, exist_ok=True)
 
-        # Extract representative design tokens from discovered pages
-        primary_bg = "#0f172a"
-        primary_fg = "#f8fafc"
-        header_bg = "#1e293b"
-        accent_color = "#06b6d4"
-        font_family = "system-ui, -apple-system, sans-serif"
-        meta_desc = ""
-        for page in discovery.pages:
-            t = page.theme_tokens or {}
-            primary_bg = _valid_css_color(t.get("backgroundColor"), primary_bg)
-            primary_fg = _valid_css_color(t.get("textColor"), primary_fg)
-            header_bg = _valid_css_color(t.get("headerBg"), header_bg)
-            accent_color = _valid_css_color(t.get("accentColor"), accent_color)
-            if t.get("fontFamily"):
-                font_family = t["fontFamily"]
-            if t.get("metaDescription") and not meta_desc:
-                meta_desc = t["metaDescription"]
-            if t:
-                break
+        tokens = _build_contrast_tokens(discovery)
+        meta_desc = tokens["meta_desc"]
+        font_family = tokens["font"]
         if font_family == "system-ui, -apple-system, sans-serif":
             for page in discovery.pages:
                 for ctrl in page.controls:
@@ -70,8 +149,20 @@ class ReactFrontendGenerator:
                         break
                 break
 
+        ui_pages = [
+            p
+            for p in discovery.pages
+            if not p.route_path.lower().endswith((".xml", ".xml.gz", ".gz", ".json", ".txt"))
+        ] or discovery.pages
+        ranked_pages = sorted(
+            ui_pages,
+            key=lambda p: (
+                0 if p.route_path in {"/", ""} else 1,
+                -(len(p.controls) * 2 + len(p.sections) * 2),
+            ),
+        )
         site_title = (
-            next((p.title for p in discovery.pages if p.title), "")
+            next((p.title for p in ranked_pages if p.title), "")
             or f"Reconstructed App — {ir.project_id}"
         )
 
@@ -136,55 +227,77 @@ export default defineConfig({
 """
 
         theme_css = f""":root {{
-  --bg-surface: {primary_bg};
-  --fg-primary: {primary_fg};
-  --bg-header: {header_bg};
-  --accent-primary: {accent_color};
+  --bg-surface: {tokens["bg"]};
+  --fg-primary: {tokens["fg"]};
+  --fg-muted: {tokens["muted"]};
+  --bg-header: {tokens["header"]};
+  --bg-card: {tokens["card"]};
+  --bg-input: {tokens["input"]};
+  --border-subtle: {tokens["border"]};
+  --accent-primary: {tokens["accent"]};
+  --accent-fg: {tokens["accent_fg"]};
   --font-base: {font_family};
 }}
+* {{ box-sizing: border-box; }}
 body {{
   margin: 0;
   font-family: var(--font-base);
   background: var(--bg-surface);
   color: var(--fg-primary);
+  line-height: 1.5;
 }}
 .rx-header {{
-  border-bottom: 1px solid rgba(148, 163, 184, 0.25);
+  border-bottom: 1px solid var(--border-subtle);
   background: var(--bg-header);
   padding: 0.9rem 1.5rem;
 }}
-.rx-container {{ max-width: 1120px; margin: 0 auto; padding: 1.5rem; }}
+.rx-container {{ max-width: 1180px; margin: 0 auto; padding: 1.25rem; }}
 .rx-card {{
-  border: 1px solid rgba(148, 163, 184, 0.25);
+  border: 1px solid var(--border-subtle);
   border-radius: 10px;
-  padding: 1.25rem;
+  padding: 1.15rem;
   margin-bottom: 1rem;
-  background: rgba(15, 23, 42, 0.08);
+  background: var(--bg-card);
 }}
 .rx-grid {{
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
   gap: 0.85rem;
 }}
 .rx-btn {{
   background: var(--accent-primary);
-  color: #0f172a;
+  color: var(--accent-fg);
   border: none;
   padding: 0.5rem 0.95rem;
-  border-radius: 6px;
+  border-radius: 8px;
   font-weight: 600;
+  font-size: 0.85rem;
   cursor: pointer;
 }}
-.rx-input {{
-  background: rgba(15, 23, 42, 0.06);
-  color: inherit;
-  border: 1px solid rgba(148, 163, 184, 0.4);
-  border-radius: 6px;
-  padding: 0.45rem 0.75rem;
-  width: 100%;
-  box-sizing: border-box;
+.rx-pill {{
+  background: var(--bg-card);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-subtle);
+  padding: 0.4rem 0.8rem;
+  border-radius: 999px;
+  font-size: 0.8rem;
+  cursor: pointer;
 }}
-.rx-error {{ color: #e11d48; font-size: 0.875rem; margin-top: 0.5rem; }}
+.rx-pill-active {{
+  background: var(--accent-primary);
+  color: var(--accent-fg);
+  border-color: transparent;
+  font-weight: 600;
+}}
+.rx-input {{
+  background: var(--bg-input);
+  color: var(--fg-primary);
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+  padding: 0.5rem 0.75rem;
+  width: 100%;
+}}
+.rx-error {{ color: #fb7185; font-size: 0.875rem; margin-top: 0.5rem; }}
 """
 
         # Build typed API client pointing STRICTLY to reconstructed backend
@@ -244,36 +357,56 @@ body {{
                 if sig in ep_index_by_sig:
                     corr_by_sel[corr.element_identifier] = int(ep_index_by_sig[sig])
 
-        routes_meta = [
-            {
-                "route": p.route_path,
-                "title": p.title or p.route_path,
-                "sections": list(p.sections or [])[:12],
-                "links": [
-                    {
-                        "label": c.name or c.text or c.href or "",
-                        "href": c.href or "",
-                        "zone": c.attributes.get("zone", "main"),
-                    }
-                    for c in p.controls
-                    if c.visible and c.kind in {ControlKind.LINK, ControlKind.MENU_ITEM} and c.href
-                ][:18],
-                "controls": [
-                    {
-                        "id": c.control_id,
-                        "kind": c.kind.value,
-                        "label": c.name or c.text or c.control_id,
-                        "targetEndpointId": corr_by_sel.get(c.selector),
-                        "options": c.options,
-                        "min": c.min_value,
-                        "max": c.max_value,
-                    }
-                    for c in p.controls
-                    if c.visible and c.kind not in {ControlKind.LINK, ControlKind.MENU_ITEM}
-                ][:24],
-            }
-            for p in discovery.pages[:40]
-        ] or [{"route": "/", "title": "Home", "sections": [], "links": [], "controls": []}]
+        routes_meta = []
+        seen_routes: set[str] = set()
+        for p in ranked_pages:
+            if p.route_path in seen_routes:
+                continue
+            seen_routes.add(p.route_path)
+            seen_links: set[tuple[str, str]] = set()
+            page_links: list[dict[str, str]] = []
+            for c in p.controls:
+                if c.visible and c.kind in {ControlKind.LINK, ControlKind.MENU_ITEM} and c.href:
+                    lbl = (c.name or c.text or c.href).strip()
+                    if len(lbl) > 80:
+                        lbl = lbl[:77] + "..."
+                    key = (lbl, c.href)
+                    if key not in seen_links:
+                        seen_links.add(key)
+                        page_links.append(
+                            {
+                                "label": lbl,
+                                "href": c.href,
+                                "zone": c.attributes.get("zone", "main"),
+                            }
+                        )
+            routes_meta.append(
+                {
+                    "route": p.route_path,
+                    "title": p.title or p.route_path,
+                    "sections": list(p.sections or [])[:16],
+                    "links": page_links[:24],
+                    "controls": [
+                        {
+                            "id": c.control_id,
+                            "kind": c.kind.value,
+                            "label": c.name or c.text or c.control_id,
+                            "targetEndpointId": corr_by_sel.get(c.selector),
+                            "options": c.options,
+                            "min": c.min_value,
+                            "max": c.max_value,
+                        }
+                        for c in p.controls
+                        if c.visible and c.kind not in {ControlKind.LINK, ControlKind.MENU_ITEM}
+                    ][:24],
+                }
+            )
+            if len(routes_meta) >= 40:
+                break
+        if not routes_meta:
+            routes_meta = [
+                {"route": "/", "title": "Home", "sections": [], "links": [], "controls": []}
+            ]
 
         entities_meta = [
             {
@@ -487,7 +620,7 @@ export default function EntityExplorer() {
 }
 """
 
-        app_tsx = """import { useState } from "react";
+        app_tsx = r"""import { useState } from "react";
 import { apiRequest } from "./api/client";
 import EntityExplorer from "./components/EntityExplorer";
 import {
@@ -502,12 +635,29 @@ import {
 export default function App() {
   const [activeRoute, setActiveRoute] = useState<string>(ROUTES[0]?.route ?? "/");
   const [studioTab, setStudioTab] = useState<"ui" | "backend">("ui");
+  const [filterText, setFilterText] = useState<string>("");
   const [formState, setFormState] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<unknown>(null);
 
   const currentView = ROUTES.find((r) => r.route === activeRoute) ?? ROUTES[0];
+  const q = filterText.trim().toLowerCase();
+  const visibleSections = (currentView?.sections ?? []).filter(
+    (s) => !q || s.heading.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q)
+  );
+  const visibleLinks = (currentView?.links ?? []).filter(
+    (l) => !q || l.label.toLowerCase().includes(q) || l.href.toLowerCase().includes(q)
+  );
+
+  function navigateToHref(href: string) {
+    const cleaned = href.replace(/^https?:\/\/[^/]+/, "") || "/";
+    const match = ROUTES.find((r) => r.route === cleaned || cleaned.startsWith(r.route + "?"));
+    if (match) {
+      setActiveRoute(match.route);
+      setStudioTab("ui");
+    }
+  }
 
   async function invokeEndpoint(ep: EndpointSpec) {
     setLoading(true);
@@ -537,25 +687,32 @@ export default function App() {
             gap: "0.75rem",
           }}
         >
-          <div>
+          <div style={{ flex: "1 1 260px" }}>
             <h1 style={{ margin: 0, fontSize: "1.2rem" }}>{SITE_TITLE}</h1>
             {SITE_DESCRIPTION && (
-              <p style={{ margin: "0.2rem 0 0", fontSize: "0.8rem", opacity: 0.8 }}>
+              <p style={{ margin: "0.2rem 0 0", fontSize: "0.8rem", color: "var(--fg-muted)" }}>
                 {SITE_DESCRIPTION}
               </p>
             )}
           </div>
+          <div style={{ flex: "1 1 220px", maxWidth: "340px" }}>
+            <input
+              type="search"
+              className="rx-input"
+              placeholder="Search sections, links, or controls..."
+              value={filterText}
+              onChange={(e) => setFilterText(e.target.value)}
+            />
+          </div>
           <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
             <button
-              className="rx-btn"
-              style={{ opacity: studioTab === "ui" ? 1 : 0.6 }}
+              className={`rx-pill ${studioTab === "ui" ? "rx-pill-active" : ""}`}
               onClick={() => setStudioTab("ui")}
             >
               Reconstructed UI ({ROUTES.length} routes)
             </button>
             <button
-              className="rx-btn"
-              style={{ opacity: studioTab === "backend" ? 1 : 0.6 }}
+              className={`rx-pill ${studioTab === "backend" ? "rx-pill-active" : ""}`}
               onClick={() => setStudioTab("backend")}
             >
               Backend & SQLite Studio ({ENDPOINTS.length} APIs)
@@ -568,16 +725,15 @@ export default function App() {
         <nav
           style={{
             display: "flex",
-            gap: "0.5rem",
+            gap: "0.45rem",
             flexWrap: "wrap",
-            marginBottom: "1.25rem",
+            marginBottom: "1rem",
           }}
         >
           {ROUTES.slice(0, 14).map((r) => (
             <button
               key={r.route}
-              className="rx-btn"
-              style={{ opacity: r.route === activeRoute ? 1 : 0.6 }}
+              className={`rx-pill ${r.route === activeRoute ? "rx-pill-active" : ""}`}
               onClick={() => {
                 setActiveRoute(r.route);
                 setStudioTab("ui");
@@ -589,97 +745,154 @@ export default function App() {
         </nav>
 
         {TECHNOLOGIES.length > 0 && (
-          <div style={{ marginBottom: "1rem", fontSize: "0.8rem", opacity: 0.85 }}>
+          <div style={{ marginBottom: "1rem", fontSize: "0.8rem", color: "var(--fg-muted)" }}>
             Detected Stack: {TECHNOLOGIES.join(" · ")}
           </div>
         )}
 
         {studioTab === "ui" ? (
           <>
-            {currentView && currentView.sections.length > 0 && (
+            {visibleSections.length > 0 && (
               <section className="rx-card">
-                <h2 style={{ marginTop: 0 }}>{currentView.title} — Extracted Sections</h2>
+                <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>
+                  {currentView?.title} — Content & Sections ({visibleSections.length})
+                </h2>
                 <div className="rx-grid">
-                  {currentView.sections.map((sec, i) => (
-                    <div key={i} className="rx-card" style={{ marginBottom: 0 }}>
-                      <h3 style={{ margin: "0 0 0.4rem", fontSize: "1rem" }}>{sec.heading}</h3>
-                      <p style={{ margin: 0, fontSize: "0.85rem", opacity: 0.85 }}>
+                  {visibleSections.map((sec, i) => (
+                    <div
+                      key={i}
+                      className="rx-card"
+                      style={{ marginBottom: 0, cursor: sec.href ? "pointer" : "default" }}
+                      onClick={() => sec.href && navigateToHref(sec.href)}
+                    >
+                      <h3 style={{ margin: "0 0 0.35rem", fontSize: "0.95rem" }}>{sec.heading}</h3>
+                      <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--fg-muted)" }}>
                         {sec.summary}
                       </p>
+                      {sec.href && (
+                        <div style={{ marginTop: "0.4rem", fontSize: "0.75rem", color: "var(--accent-primary)" }}>
+                          {sec.href}
+                        </div>
+                      )}
                     </div>
                   ))}
                 </div>
               </section>
             )}
 
-            <section className="rx-card">
-              <h2 style={{ marginTop: 0 }}>
-                {currentView?.title} — Interactive Controls ({currentView?.controls.length ?? 0})
-              </h2>
-              <div style={{ display: "grid", gap: "0.75rem" }}>
-                {currentView?.controls.map((ctrl) => (
-                  <div key={ctrl.id}>
-                    <label style={{ display: "block", marginBottom: "0.25rem", fontSize: "0.875rem" }}>
-                      {ctrl.label}
-                    </label>
-                    {ctrl.kind === "switch" || ctrl.kind === "checkbox" || ctrl.kind === "radio" ? (
-                      <input
-                        type="checkbox"
-                        checked={Boolean(formState[ctrl.label])}
-                        onChange={(e) =>
-                          setFormState({ ...formState, [ctrl.label]: e.target.checked })
-                        }
-                      />
-                    ) : ctrl.kind === "slider" ? (
-                      <input
-                        type="range"
-                        min={ctrl.min ?? 0}
-                        max={ctrl.max ?? 100}
-                        value={Number(formState[ctrl.label] ?? ctrl.min ?? 0)}
-                        onChange={(e) =>
-                          setFormState({ ...formState, [ctrl.label]: Number(e.target.value) })
-                        }
-                      />
-                    ) : ctrl.kind === "dropdown" ? (
-                      <select
-                        className="rx-input"
-                        value={String(formState[ctrl.label] ?? ctrl.options[0] ?? "")}
-                        onChange={(e) =>
-                          setFormState({ ...formState, [ctrl.label]: e.target.value })
-                        }
-                      >
-                        {ctrl.options.map((opt) => (
-                          <option key={opt} value={opt}>
-                            {opt}
-                          </option>
-                        ))}
-                      </select>
-                    ) : ctrl.kind === "button" || ctrl.kind === "tab" ? (
-                      <button
-                        className="rx-btn"
-                        disabled={loading}
-                        onClick={() => {
-                          const ep =
-                            ENDPOINTS.find((item) => item.id === ctrl.targetEndpointId) ??
-                            ENDPOINTS[0];
-                          if (ep) void invokeEndpoint(ep);
-                        }}
-                      >
+            {(currentView?.controls.length ?? 0) > 0 && (
+              <section className="rx-card">
+                <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>
+                  {currentView?.title} — Interactive Controls ({currentView?.controls.length ?? 0})
+                </h2>
+                <div style={{ display: "grid", gap: "0.75rem" }}>
+                  {currentView?.controls.map((ctrl) => (
+                    <div key={ctrl.id}>
+                      <label style={{ display: "block", marginBottom: "0.25rem", fontSize: "0.85rem" }}>
                         {ctrl.label}
-                      </button>
-                    ) : (
-                      <input
-                        className="rx-input"
-                        value={String(formState[ctrl.label] ?? "")}
-                        onChange={(e) =>
-                          setFormState({ ...formState, [ctrl.label]: e.target.value })
-                        }
-                      />
-                    )}
-                  </div>
-                ))}
-              </div>
-            </section>
+                      </label>
+                      {ctrl.kind === "switch" || ctrl.kind === "checkbox" || ctrl.kind === "radio" ? (
+                        <input
+                          type="checkbox"
+                          checked={Boolean(formState[ctrl.label])}
+                          onChange={(e) =>
+                            setFormState({ ...formState, [ctrl.label]: e.target.checked })
+                          }
+                        />
+                      ) : ctrl.kind === "slider" ? (
+                        <input
+                          type="range"
+                          min={ctrl.min ?? 0}
+                          max={ctrl.max ?? 100}
+                          value={Number(formState[ctrl.label] ?? ctrl.min ?? 0)}
+                          onChange={(e) =>
+                            setFormState({ ...formState, [ctrl.label]: Number(e.target.value) })
+                          }
+                        />
+                      ) : ctrl.kind === "dropdown" && ctrl.options.length > 0 ? (
+                        <select
+                          className="rx-input"
+                          value={String(formState[ctrl.label] ?? ctrl.options[0] ?? "")}
+                          onChange={(e) =>
+                            setFormState({ ...formState, [ctrl.label]: e.target.value })
+                          }
+                        >
+                          {ctrl.options.map((opt) => (
+                            <option key={opt} value={opt}>
+                              {opt}
+                            </option>
+                          ))}
+                        </select>
+                      ) : ctrl.kind === "button" || ctrl.kind === "tab" ? (
+                        <button
+                          className="rx-btn"
+                          disabled={loading}
+                          onClick={() => {
+                            const ep =
+                              ENDPOINTS.find((item) => item.id === ctrl.targetEndpointId) ??
+                              ENDPOINTS[0];
+                            if (ep) void invokeEndpoint(ep);
+                          }}
+                        >
+                          {ctrl.label}
+                        </button>
+                      ) : (
+                        <div style={{ display: "flex", gap: "0.5rem" }}>
+                          <input
+                            type={ctrl.kind === "search" ? "search" : "text"}
+                            className="rx-input"
+                            placeholder={ctrl.kind === "search" ? `Search via ${ctrl.label}...` : ctrl.label}
+                            value={String(formState[ctrl.label] ?? "")}
+                            onChange={(e) =>
+                              setFormState({ ...formState, [ctrl.label]: e.target.value })
+                            }
+                          />
+                          {ctrl.kind === "search" && ENDPOINTS.length > 0 && (
+                            <button
+                              className="rx-btn"
+                              disabled={loading}
+                              onClick={() => void invokeEndpoint(ENDPOINTS[0])}
+                            >
+                              Go
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {visibleLinks.length > 0 && (
+              <section className="rx-card">
+                <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>
+                  Page Links & Navigation ({visibleLinks.length})
+                </h2>
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem" }}>
+                  {visibleLinks.map((lnk, idx) => (
+                    <button
+                      key={`${lnk.href}-${idx}`}
+                      className="rx-pill"
+                      onClick={() => navigateToHref(lnk.href)}
+                      title={lnk.href}
+                    >
+                      {lnk.label}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {visibleSections.length === 0 &&
+              (currentView?.controls.length ?? 0) === 0 &&
+              visibleLinks.length === 0 && (
+                <section className="rx-card">
+                  <p style={{ margin: 0, color: "var(--fg-muted)" }}>
+                    No interactive controls or sections captured on {currentView?.route}. Try another route above or open Backend &amp; SQLite Studio.
+                  </p>
+                </section>
+              )}
           </>
         ) : (
           <section className="rx-card">
@@ -689,7 +902,7 @@ export default function App() {
         )}
 
         <section className="rx-card">
-          <h3>Reconstructed Backend API Operations</h3>
+          <h3 style={{ marginTop: 0 }}>Reconstructed Backend API Operations</h3>
           <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
             {ENDPOINTS.map((ep) => (
               <button

@@ -51,24 +51,26 @@
     if (role === 'menuitem') return 'menu_item';
     if (role === 'switch') return 'switch';
     if (role === 'slider' || (tag === 'input' && type === 'range')) return 'slider';
-    if (tag === 'select' || role === 'combobox' || role === 'listbox') return 'dropdown';
-    if ((tag === 'input' && type === 'checkbox') || role === 'checkbox') return 'checkbox';
-    if ((tag === 'input' && type === 'radio') || role === 'radio') return 'radio';
+    if (tag === 'input' && (type === 'checkbox' || role === 'checkbox')) return 'checkbox';
+    if (tag === 'input' && (type === 'radio' || role === 'radio')) return 'radio';
+    if (tag === 'input' && ['submit', 'button', 'reset'].includes(type)) return 'button';
     if (
-      (tag === 'input' && type === 'search') ||
-      role === 'searchbox'
+      tag === 'input' &&
+      (type === 'search' ||
+        role === 'searchbox' ||
+        /search|query|^q$/i.test(
+          `${el.getAttribute('name') || ''} ${el.getAttribute('placeholder') || ''} ${el.getAttribute('aria-label') || ''}`
+        ))
     ) {
       return 'search';
     }
-    if (tag === 'a' && el.hasAttribute('href')) return 'link';
-    if (
-      tag === 'button' ||
-      role === 'button' ||
-      (tag === 'input' && ['submit', 'button', 'reset'].includes(type))
-    ) {
-      return 'button';
-    }
     if (tag === 'textarea' || tag === 'input') return 'text_input';
+    if (tag === 'select' || role === 'combobox' || role === 'listbox') return 'dropdown';
+    if (role === 'checkbox') return 'checkbox';
+    if (role === 'radio') return 'radio';
+    if (role === 'searchbox') return 'search';
+    if (tag === 'a' && el.hasAttribute('href')) return 'link';
+    if (tag === 'button' || role === 'button') return 'button';
     if (tag === 'form') return 'form';
     return 'other';
   }
@@ -321,34 +323,70 @@
 
   const themeTokens = {};
   try {
-    const bodyStyle = document.body ? window.getComputedStyle(document.body) : null;
-    if (bodyStyle) {
-      themeTokens.backgroundColor = bodyStyle.backgroundColor || '';
-      themeTokens.textColor = bodyStyle.color || '';
-      themeTokens.fontFamily = bodyStyle.fontFamily || '';
+    const isTransparent = (c) =>
+      !c || c === 'transparent' || c === 'rgba(0, 0, 0, 0)';
+    const surfaceNodes = [
+      document.body,
+      document.documentElement,
+      document.querySelector('ytd-app, #app, #root, main, [role="main"], #content'),
+    ].filter(Boolean);
+    for (const sNode of surfaceNodes) {
+      const st = window.getComputedStyle(sNode);
+      if (!themeTokens.backgroundColor && !isTransparent(st.backgroundColor)) {
+        themeTokens.backgroundColor = st.backgroundColor;
+      }
+      if (!themeTokens.textColor && st.color && st.color !== 'rgb(0, 0, 0)') {
+        themeTokens.textColor = st.color;
+      }
+      if (!themeTokens.fontFamily && st.fontFamily) {
+        themeTokens.fontFamily = st.fontFamily;
+      }
     }
-    const headerEl = document.querySelector('header, nav, [role="banner"]');
+    if (!themeTokens.textColor && document.body) {
+      themeTokens.textColor = window.getComputedStyle(document.body).color || '';
+    }
+    const headerEl = document.querySelector('header, nav, [role="banner"], #masthead');
     if (headerEl) {
-      themeTokens.headerBg = window.getComputedStyle(headerEl).backgroundColor || '';
+      const hBg = window.getComputedStyle(headerEl).backgroundColor || '';
+      if (!isTransparent(hBg)) themeTokens.headerBg = hBg;
     }
-    const accentEl = document.querySelector('button, [role="button"], a[href]');
-    if (accentEl) {
-      const ast = window.getComputedStyle(accentEl);
-      themeTokens.accentColor =
-        ast.backgroundColor && ast.backgroundColor !== 'rgba(0, 0, 0, 0)'
-          ? ast.backgroundColor
-          : ast.color || '';
+    const themeMeta = document.querySelector('meta[name="theme-color"]')?.getAttribute('content');
+    if (themeMeta) {
+      themeTokens.accentColor = themeMeta;
+    } else {
+      const btnCands = Array.from(document.querySelectorAll('button, [role="button"]')).slice(0, 20);
+      for (const bEl of btnCands) {
+        const bst = window.getComputedStyle(bEl);
+        if (
+          !isTransparent(bst.backgroundColor) &&
+          bst.backgroundColor !== 'rgb(255, 255, 255)' &&
+          bst.backgroundColor !== 'rgb(0, 0, 0)'
+        ) {
+          themeTokens.accentColor = bst.backgroundColor;
+          break;
+        }
+      }
+      if (!themeTokens.accentColor) {
+        const linkEl = document.querySelector('a[href]');
+        if (linkEl) {
+          const lc = window.getComputedStyle(linkEl).color || '';
+          if (lc && lc !== 'rgb(0, 0, 238)') themeTokens.accentColor = lc;
+        }
+      }
     }
   } catch (_) {}
 
   const sections = [];
   try {
     const secNodes = Array.from(
-      document.querySelectorAll('main h1, main h2, main h3, article, section, h1, h2')
-    ).slice(0, 24);
+      document.querySelectorAll(
+        'main h1, main h2, main h3, [role="main"] h2, [role="main"] h3, [role="main"] a[title], article, section, [role="article"], [class*="card" i], h1, h2'
+      )
+    ).slice(0, 32);
     const seenSec = new Set();
     for (const node of secNodes) {
       const heading = (
+        node.getAttribute?.('title') ||
         (node.querySelector ? node.querySelector('h1,h2,h3,a')?.innerText : null) ||
         node.innerText ||
         ''
@@ -358,7 +396,10 @@
         .slice(0, 120);
       if (!heading || seenSec.has(heading)) continue;
       seenSec.add(heading);
-      const summary = (node.innerText || '').trim().replace(/\s+/g, ' ').slice(0, 220);
+      const summary = (node.innerText || node.getAttribute?.('aria-label') || '')
+        .trim()
+        .replace(/\s+/g, ' ')
+        .slice(0, 220);
       const linkEl = node.tagName.toLowerCase() === 'a' ? node : node.querySelector?.('a[href]');
       sections.push({
         heading,

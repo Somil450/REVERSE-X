@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from core.domain.behavior import BehavioralIR, IRRule
+from core.domain.discovery import ControlKind, DiscoveredControl, DiscoveryResult, PageSnapshot
 from core.domain.models import ScopePolicy
 from core.domain.network import APIEndpoint, NetworkIntelligenceReport
 from core.domain.scare import CandidateExperiment, ExecutableRuleSpec, Hypothesis, SCAREConfig
@@ -18,6 +19,7 @@ from core.learning.state_explorer import StateTransitionExplorer
 from core.security.code_scanner import scan_directory
 from core.security.policy import SecurityPolicyEngine
 from core.synthesis.backend_generator import FastAPIBackendGenerator
+from core.synthesis.frontend_generator import ReactFrontendGenerator, _build_contrast_tokens
 
 
 def test_stage1_decimal_rounding_modes_and_distinguishing_probes() -> None:
@@ -306,3 +308,67 @@ async def test_stage5_scare_v3_strategy_scheduler_and_fallback() -> None:
     assert res.rule_spec is not None
     assert abs(float(res.rule_spec.params["min_spend"]) - 62.0) <= 0.02
     assert res.rule_spec.params["inclusive"] is False
+
+
+def test_frontend_contrast_and_sitemap_route_filtering(tmp_path: Path) -> None:
+    disc = DiscoveryResult(
+        target_url="https://example.test/",
+        strategy="priority",
+        pages=[
+            PageSnapshot(
+                url="https://example.test/sitemaps/misc.xml",
+                route_path="/sitemaps/misc.xml",
+                title="/sitemaps/misc.xml",
+                state_hash="h_xml",
+            ),
+            PageSnapshot(
+                url="https://example.test/",
+                route_path="/",
+                title="Example Home",
+                state_hash="h_home",
+                theme_tokens={
+                    "backgroundColor": "rgba(0, 0, 0, 0)",
+                    "textColor": "rgb(0, 0, 0)",
+                    "accentColor": "rgb(0, 0, 238)",
+                },
+                sections=[
+                    {"heading": "Featured Item", "summary": "Live summary", "href": "/watch"}
+                ],
+                controls=[
+                    DiscoveredControl(
+                        control_id="q",
+                        kind=ControlKind.SEARCH,
+                        tag="input",
+                        name="search_query",
+                        selector="input[name='search_query']",
+                        visible=True,
+                    ),
+                    DiscoveredControl(
+                        control_id="lnk1",
+                        kind=ControlKind.LINK,
+                        tag="a",
+                        name="Trending",
+                        selector="a[href='/trending']",
+                        href="/trending",
+                        visible=True,
+                    ),
+                ],
+            ),
+        ],
+    )
+    tokens = _build_contrast_tokens(disc)
+    # Dark fallback surface must never pair with black text or unstyled default link blue
+    assert tokens["bg"] == "#0f172a"
+    assert tokens["fg"] != "rgb(0, 0, 0)"
+    assert tokens["accent"] != "rgb(0, 0, 238)"
+
+    gen = ReactFrontendGenerator()
+    ir = BehavioralIR(project_id="p_ui", job_id="j_ui", target_url="https://example.test/")
+    net = NetworkIntelligenceReport()
+    gen.generate(output_dir=tmp_path, ir=ir, discovery=disc, network_report=net)
+
+    blueprint = (tmp_path / "src" / "data" / "blueprint.ts").read_text(encoding="utf-8")
+    app_tsx = (tmp_path / "src" / "App.tsx").read_text(encoding="utf-8")
+    assert "/sitemaps/misc.xml" not in blueprint
+    assert "Trending" in blueprint
+    assert "Page Links & Navigation" in app_tsx
