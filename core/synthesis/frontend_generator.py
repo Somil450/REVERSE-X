@@ -251,18 +251,80 @@ body {{
   background: var(--bg-header);
   padding: 0.9rem 1.5rem;
 }}
-.rx-container {{ max-width: 1180px; margin: 0 auto; padding: 1.25rem; }}
+.rx-container {{ max-width: 1280px; margin: 0 auto; padding: 1.25rem; }}
+.rx-shell {{
+  max-width: 1360px;
+  margin: 0 auto;
+  display: grid;
+  grid-template-columns: 230px minmax(0, 1fr);
+  gap: 1.25rem;
+  padding: 1.25rem;
+}}
+@media (max-width: 860px) {{
+  .rx-shell {{ grid-template-columns: 1fr; }}
+}}
+.rx-sidebar {{
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  border-right: 1px solid var(--border-subtle);
+  padding-right: 1rem;
+}}
+.rx-nav-item {{
+  background: transparent;
+  color: var(--fg-primary);
+  border: 1px solid transparent;
+  text-align: left;
+  padding: 0.55rem 0.75rem;
+  border-radius: 8px;
+  font-size: 0.85rem;
+  cursor: pointer;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}}
+.rx-nav-item:hover {{ background: var(--bg-card); border-color: var(--border-subtle); }}
+.rx-nav-item-active {{
+  background: var(--accent-primary);
+  color: var(--accent-fg);
+  font-weight: 600;
+}}
 .rx-card {{
   border: 1px solid var(--border-subtle);
-  border-radius: 10px;
-  padding: 1.15rem;
+  border-radius: 12px;
+  padding: 1.1rem;
   margin-bottom: 1rem;
   background: var(--bg-card);
 }}
+.rx-media-card {{
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  overflow: hidden;
+  background: var(--bg-card);
+  display: flex;
+  flex-direction: column;
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}}
+.rx-media-card:hover {{
+  border-color: var(--accent-primary);
+  transform: translateY(-2px);
+}}
+.rx-thumb {{
+  height: 128px;
+  background: linear-gradient(135deg, var(--bg-header), var(--accent-primary));
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  padding: 0.65rem 0.8rem;
+  color: var(--accent-fg);
+  font-size: 0.75rem;
+  font-weight: 600;
+}}
 .rx-grid {{
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(250px, 1fr));
-  gap: 0.85rem;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 1rem;
 }}
 .rx-btn {{
   background: var(--accent-primary);
@@ -636,6 +698,7 @@ export default function App() {
   const [activeRoute, setActiveRoute] = useState<string>(ROUTES[0]?.route ?? "/");
   const [studioTab, setStudioTab] = useState<"ui" | "backend">("ui");
   const [filterText, setFilterText] = useState<string>("");
+  const [selectedCard, setSelectedCard] = useState<{ heading: string; summary: string; href: string } | null>(null);
   const [formState, setFormState] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
@@ -646,6 +709,11 @@ export default function App() {
   const visibleSections = (currentView?.sections ?? []).filter(
     (s) => !q || s.heading.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q)
   );
+  const allControls = (currentView?.controls ?? []).filter(
+    (c) =>
+      !["skip navigation", "skip to content", "back"].includes(c.label.trim().toLowerCase()) &&
+      c.kind !== "search"
+  );
   const visibleLinks = (currentView?.links ?? []).filter(
     (l) => !q || l.label.toLowerCase().includes(q) || l.href.toLowerCase().includes(q)
   );
@@ -655,16 +723,17 @@ export default function App() {
     const match = ROUTES.find((r) => r.route === cleaned || cleaned.startsWith(r.route + "?"));
     if (match) {
       setActiveRoute(match.route);
+      setSelectedCard(null);
       setStudioTab("ui");
     }
   }
 
-  async function invokeEndpoint(ep: EndpointSpec) {
+  async function invokeEndpoint(ep: EndpointSpec, overrideBody?: Record<string, unknown>) {
     setLoading(true);
     setError(null);
     try {
       const path = ep.path.replace("{id}", "1").replace("{item_id}", "1");
-      const data = await apiRequest(ep.method, path, formState);
+      const data = await apiRequest(ep.method, path, overrideBody ?? formState);
       setResult(data);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Request failed");
@@ -673,13 +742,23 @@ export default function App() {
     }
   }
 
+  async function handleGlobalSearch(e: React.FormEvent) {
+    e.preventDefault();
+    if (!filterText.trim()) return;
+    const searchEp =
+      ENDPOINTS.find((ep) => /search|results|browse|query/i.test(ep.path)) ?? ENDPOINTS[0];
+    if (searchEp) {
+      await invokeEndpoint(searchEp, { query: filterText.trim(), q: filterText.trim() });
+    }
+  }
+
   return (
     <div>
       <header className="rx-header">
         <div
-          className="rx-container"
           style={{
-            padding: 0,
+            maxWidth: "1360px",
+            margin: "0 auto",
             display: "flex",
             flexWrap: "wrap",
             justifyContent: "space-between",
@@ -687,243 +766,301 @@ export default function App() {
             gap: "0.75rem",
           }}
         >
-          <div style={{ flex: "1 1 260px" }}>
-            <h1 style={{ margin: 0, fontSize: "1.2rem" }}>{SITE_TITLE}</h1>
-            {SITE_DESCRIPTION && (
-              <p style={{ margin: "0.2rem 0 0", fontSize: "0.8rem", color: "var(--fg-muted)" }}>
-                {SITE_DESCRIPTION}
-              </p>
-            )}
+          <div style={{ display: "flex", alignItems: "center", gap: "0.75rem", minWidth: "200px" }}>
+            <div
+              style={{
+                width: "34px",
+                height: "34px",
+                borderRadius: "8px",
+                background: "var(--accent-primary)",
+                color: "var(--accent-fg)",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "center",
+                fontWeight: 700,
+              }}
+            >
+              {SITE_TITLE.slice(0, 1).toUpperCase()}
+            </div>
+            <div>
+              <h1 style={{ margin: 0, fontSize: "1.1rem" }}>{SITE_TITLE}</h1>
+              {SITE_DESCRIPTION && (
+                <p style={{ margin: 0, fontSize: "0.75rem", color: "var(--fg-muted)" }}>
+                  {SITE_DESCRIPTION.slice(0, 95)}
+                </p>
+              )}
+            </div>
           </div>
-          <div style={{ flex: "1 1 220px", maxWidth: "340px" }}>
+
+          <form
+            onSubmit={(e) => void handleGlobalSearch(e)}
+            style={{ flex: "1 1 280px", maxWidth: "460px", display: "flex", gap: "0.45rem" }}
+          >
             <input
               type="search"
               className="rx-input"
-              placeholder="Search sections, links, or controls..."
+              placeholder={`Search ${SITE_TITLE}...`}
               value={filterText}
               onChange={(e) => setFilterText(e.target.value)}
             />
-          </div>
-          <div style={{ display: "flex", gap: "0.5rem", flexWrap: "wrap" }}>
+            <button type="submit" className="rx-btn" disabled={loading}>
+              Search
+            </button>
+          </form>
+
+          <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
             <button
               className={`rx-pill ${studioTab === "ui" ? "rx-pill-active" : ""}`}
               onClick={() => setStudioTab("ui")}
             >
-              Reconstructed UI ({ROUTES.length} routes)
+              App ({ROUTES.length} Views)
             </button>
             <button
               className={`rx-pill ${studioTab === "backend" ? "rx-pill-active" : ""}`}
               onClick={() => setStudioTab("backend")}
             >
-              Backend & SQLite Studio ({ENDPOINTS.length} APIs)
+              API &amp; SQLite ({ENDPOINTS.length})
             </button>
           </div>
         </div>
       </header>
 
-      <main className="rx-container">
-        <nav
-          style={{
-            display: "flex",
-            gap: "0.45rem",
-            flexWrap: "wrap",
-            marginBottom: "1rem",
-          }}
-        >
-          {ROUTES.slice(0, 14).map((r) => (
+      <div className="rx-shell">
+        <aside className="rx-sidebar">
+          <div style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--fg-muted)", padding: "0 0.5rem 0.25rem", textTransform: "uppercase" }}>
+            Navigation
+          </div>
+          {ROUTES.slice(0, 12).map((r) => (
             <button
               key={r.route}
-              className={`rx-pill ${r.route === activeRoute ? "rx-pill-active" : ""}`}
+              className={`rx-nav-item ${r.route === activeRoute && studioTab === "ui" ? "rx-nav-item-active" : ""}`}
               onClick={() => {
                 setActiveRoute(r.route);
+                setSelectedCard(null);
                 setStudioTab("ui");
               }}
+              title={r.route}
             >
               {r.title || r.route}
             </button>
           ))}
-        </nav>
+          {visibleLinks.length > 0 && (
+            <>
+              <div style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--fg-muted)", padding: "0.75rem 0.5rem 0.25rem", textTransform: "uppercase" }}>
+                Quick Links
+              </div>
+              {visibleLinks.slice(0, 10).map((lnk, idx) => (
+                <button
+                  key={`${lnk.href}-${idx}`}
+                  className="rx-nav-item"
+                  onClick={() => navigateToHref(lnk.href)}
+                  title={lnk.href}
+                >
+                  {lnk.label}
+                </button>
+              ))}
+            </>
+          )}
+        </aside>
 
-        {TECHNOLOGIES.length > 0 && (
-          <div style={{ marginBottom: "1rem", fontSize: "0.8rem", color: "var(--fg-muted)" }}>
-            Detected Stack: {TECHNOLOGIES.join(" · ")}
-          </div>
-        )}
-
-        {studioTab === "ui" ? (
-          <>
-            {visibleSections.length > 0 && (
-              <section className="rx-card">
-                <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>
-                  {currentView?.title} — Content & Sections ({visibleSections.length})
-                </h2>
-                <div className="rx-grid">
-                  {visibleSections.map((sec, i) => (
-                    <div
-                      key={i}
-                      className="rx-card"
-                      style={{ marginBottom: 0, cursor: sec.href ? "pointer" : "default" }}
-                      onClick={() => sec.href && navigateToHref(sec.href)}
+        <main style={{ minWidth: 0 }}>
+          {studioTab === "ui" ? (
+            <>
+              {selectedCard && (
+                <section className="rx-card" style={{ borderColor: "var(--accent-primary)" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "0.75rem", marginBottom: "0.65rem" }}>
+                    <h2 style={{ margin: 0, fontSize: "1.15rem" }}>{selectedCard.heading}</h2>
+                    <button className="rx-pill" onClick={() => setSelectedCard(null)}>
+                      Close
+                    </button>
+                  </div>
+                  <div
+                    style={{
+                      height: "180px",
+                      borderRadius: "10px",
+                      background: "linear-gradient(135deg, var(--bg-header), var(--accent-primary))",
+                      display: "flex",
+                      alignItems: "center",
+                      justifyContent: "center",
+                      color: "var(--accent-fg)",
+                      fontWeight: 700,
+                      marginBottom: "0.75rem",
+                    }}
+                  >
+                    {selectedCard.href || currentView?.route}
+                  </div>
+                  <p style={{ margin: "0 0 0.65rem", fontSize: "0.9rem", color: "var(--fg-muted)" }}>
+                    {selectedCard.summary}
+                  </p>
+                  {selectedCard.href && (
+                    <button
+                      className="rx-btn"
+                      onClick={() => navigateToHref(selectedCard.href)}
                     >
-                      <h3 style={{ margin: "0 0 0.35rem", fontSize: "0.95rem" }}>{sec.heading}</h3>
-                      <p style={{ margin: 0, fontSize: "0.82rem", color: "var(--fg-muted)" }}>
-                        {sec.summary}
-                      </p>
-                      {sec.href && (
-                        <div style={{ marginTop: "0.4rem", fontSize: "0.75rem", color: "var(--accent-primary)" }}>
-                          {sec.href}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
+                      Open Linked View
+                    </button>
+                  )}
+                </section>
+              )}
 
-            {(currentView?.controls.length ?? 0) > 0 && (
-              <section className="rx-card">
-                <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>
-                  {currentView?.title} — Interactive Controls ({currentView?.controls.length ?? 0})
-                </h2>
-                <div style={{ display: "grid", gap: "0.75rem" }}>
-                  {currentView?.controls.map((ctrl) => (
-                    <div key={ctrl.id}>
-                      <label style={{ display: "block", marginBottom: "0.25rem", fontSize: "0.85rem" }}>
-                        {ctrl.label}
-                      </label>
-                      {ctrl.kind === "switch" || ctrl.kind === "checkbox" || ctrl.kind === "radio" ? (
-                        <input
-                          type="checkbox"
-                          checked={Boolean(formState[ctrl.label])}
-                          onChange={(e) =>
-                            setFormState({ ...formState, [ctrl.label]: e.target.checked })
-                          }
-                        />
-                      ) : ctrl.kind === "slider" ? (
-                        <input
-                          type="range"
-                          min={ctrl.min ?? 0}
-                          max={ctrl.max ?? 100}
-                          value={Number(formState[ctrl.label] ?? ctrl.min ?? 0)}
-                          onChange={(e) =>
-                            setFormState({ ...formState, [ctrl.label]: Number(e.target.value) })
-                          }
-                        />
-                      ) : ctrl.kind === "dropdown" && ctrl.options.length > 0 ? (
-                        <select
-                          className="rx-input"
-                          value={String(formState[ctrl.label] ?? ctrl.options[0] ?? "")}
-                          onChange={(e) =>
-                            setFormState({ ...formState, [ctrl.label]: e.target.value })
-                          }
-                        >
-                          {ctrl.options.map((opt) => (
-                            <option key={opt} value={opt}>
-                              {opt}
-                            </option>
-                          ))}
-                        </select>
-                      ) : ctrl.kind === "button" || ctrl.kind === "tab" ? (
-                        <button
-                          className="rx-btn"
-                          disabled={loading}
-                          onClick={() => {
-                            const ep =
-                              ENDPOINTS.find((item) => item.id === ctrl.targetEndpointId) ??
-                              ENDPOINTS[0];
-                            if (ep) void invokeEndpoint(ep);
-                          }}
-                        >
+              {visibleSections.length > 0 && (
+                <section style={{ marginBottom: "1.25rem" }}>
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: "0.75rem" }}>
+                    <h2 style={{ margin: 0, fontSize: "1.1rem" }}>
+                      {currentView?.title || "Home"}
+                    </h2>
+                    <span style={{ fontSize: "0.78rem", color: "var(--fg-muted)" }}>
+                      {visibleSections.length} items
+                    </span>
+                  </div>
+                  <div className="rx-grid">
+                    {visibleSections.map((sec, i) => (
+                      <div
+                        key={i}
+                        className="rx-media-card"
+                        onClick={() => setSelectedCard(sec)}
+                      >
+                        <div className="rx-thumb">
+                          <span>{sec.href ? sec.href.split("?")[0].slice(0, 26) : currentView?.route}</span>
+                          <span>Open</span>
+                        </div>
+                        <div style={{ padding: "0.85rem" }}>
+                          <h3 style={{ margin: "0 0 0.35rem", fontSize: "0.95rem" }}>{sec.heading}</h3>
+                          <p style={{ margin: 0, fontSize: "0.8rem", color: "var(--fg-muted)" }}>
+                            {sec.summary.slice(0, 120)}
+                          </p>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
+
+              {allControls.length > 0 && (
+                <section className="rx-card">
+                  <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>
+                    Interactive Actions &amp; Forms
+                  </h2>
+                  <div style={{ display: "grid", gap: "0.75rem" }}>
+                    {allControls.map((ctrl) => (
+                      <div key={ctrl.id}>
+                        <label style={{ display: "block", marginBottom: "0.25rem", fontSize: "0.85rem", fontWeight: 500 }}>
                           {ctrl.label}
-                        </button>
-                      ) : (
-                        <div style={{ display: "flex", gap: "0.5rem" }}>
+                        </label>
+                        {ctrl.kind === "switch" || ctrl.kind === "checkbox" || ctrl.kind === "radio" ? (
                           <input
-                            type={ctrl.kind === "search" ? "search" : "text"}
+                            type="checkbox"
+                            checked={Boolean(formState[ctrl.label])}
+                            onChange={(e) =>
+                              setFormState({ ...formState, [ctrl.label]: e.target.checked })
+                            }
+                          />
+                        ) : ctrl.kind === "slider" ? (
+                          <input
+                            type="range"
+                            min={ctrl.min ?? 0}
+                            max={ctrl.max ?? 100}
+                            value={Number(formState[ctrl.label] ?? ctrl.min ?? 0)}
+                            onChange={(e) =>
+                              setFormState({ ...formState, [ctrl.label]: Number(e.target.value) })
+                            }
+                          />
+                        ) : ctrl.kind === "dropdown" && ctrl.options.length > 0 ? (
+                          <select
                             className="rx-input"
-                            placeholder={ctrl.kind === "search" ? `Search via ${ctrl.label}...` : ctrl.label}
+                            value={String(formState[ctrl.label] ?? ctrl.options[0] ?? "")}
+                            onChange={(e) =>
+                              setFormState({ ...formState, [ctrl.label]: e.target.value })
+                            }
+                          >
+                            {ctrl.options.map((opt) => (
+                              <option key={opt} value={opt}>
+                                {opt}
+                              </option>
+                            ))}
+                          </select>
+                        ) : ctrl.kind === "button" || ctrl.kind === "tab" ? (
+                          <button
+                            className="rx-btn"
+                            disabled={loading}
+                            onClick={() => {
+                              const ep =
+                                ENDPOINTS.find((item) => item.id === ctrl.targetEndpointId) ??
+                                ENDPOINTS[0];
+                              if (ep) void invokeEndpoint(ep);
+                            }}
+                          >
+                            {ctrl.label}
+                          </button>
+                        ) : (
+                          <input
+                            type="text"
+                            className="rx-input"
+                            placeholder={ctrl.label}
                             value={String(formState[ctrl.label] ?? "")}
                             onChange={(e) =>
                               setFormState({ ...formState, [ctrl.label]: e.target.value })
                             }
                           />
-                          {ctrl.kind === "search" && ENDPOINTS.length > 0 && (
-                            <button
-                              className="rx-btn"
-                              disabled={loading}
-                              onClick={() => void invokeEndpoint(ENDPOINTS[0])}
-                            >
-                              Go
-                            </button>
-                          )}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              </section>
-            )}
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </section>
+              )}
 
-            {visibleLinks.length > 0 && (
+              {result !== null && (
+                <section className="rx-card">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <strong>Action Response</strong>
+                    <button className="rx-pill" onClick={() => setResult(null)}>Clear</button>
+                  </div>
+                  <pre style={{ marginTop: "0.5rem", overflowX: "auto", fontSize: "0.8rem" }}>
+                    {JSON.stringify(result, null, 2)}
+                  </pre>
+                </section>
+              )}
+              {error && <div className="rx-error">Error: {error}</div>}
+            </>
+          ) : (
+            <>
               <section className="rx-card">
-                <h2 style={{ marginTop: 0, fontSize: "1.05rem" }}>
-                  Page Links & Navigation ({visibleLinks.length})
-                </h2>
-                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.45rem" }}>
-                  {visibleLinks.map((lnk, idx) => (
+                <h2 style={{ marginTop: 0 }}>Reconstructed SQLite Persistence Explorer</h2>
+                <EntityExplorer />
+              </section>
+              <section className="rx-card">
+                <h3 style={{ marginTop: 0 }}>
+                  Reconstructed Backend API Operations ({ENDPOINTS.length})
+                </h3>
+                {TECHNOLOGIES.length > 0 && (
+                  <p style={{ fontSize: "0.8rem", color: "var(--fg-muted)" }}>
+                    Detected Stack: {TECHNOLOGIES.join(" · ")}
+                  </p>
+                )}
+                <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
+                  {ENDPOINTS.map((ep) => (
                     <button
-                      key={`${lnk.href}-${idx}`}
-                      className="rx-pill"
-                      onClick={() => navigateToHref(lnk.href)}
-                      title={lnk.href}
+                      key={ep.id}
+                      className="rx-btn"
+                      disabled={loading}
+                      onClick={() => void invokeEndpoint(ep)}
                     >
-                      {lnk.label}
+                      {ep.method} {ep.path} [{ep.epistemicStatus}]
                     </button>
                   ))}
                 </div>
+                {loading && <p>Executing request against reconstructed backend...</p>}
+                {error && <div className="rx-error">Error: {error}</div>}
+                {result !== null && (
+                  <pre style={{ marginTop: "1rem", overflowX: "auto", fontSize: "0.8rem" }}>
+                    {JSON.stringify(result, null, 2)}
+                  </pre>
+                )}
               </section>
-            )}
-
-            {visibleSections.length === 0 &&
-              (currentView?.controls.length ?? 0) === 0 &&
-              visibleLinks.length === 0 && (
-                <section className="rx-card">
-                  <p style={{ margin: 0, color: "var(--fg-muted)" }}>
-                    No interactive controls or sections captured on {currentView?.route}. Try another route above or open Backend &amp; SQLite Studio.
-                  </p>
-                </section>
-              )}
-          </>
-        ) : (
-          <section className="rx-card">
-            <h2 style={{ marginTop: 0 }}>Reconstructed SQLite Persistence Explorer</h2>
-            <EntityExplorer />
-          </section>
-        )}
-
-        <section className="rx-card">
-          <h3 style={{ marginTop: 0 }}>Reconstructed Backend API Operations</h3>
-          <div style={{ display: "flex", flexWrap: "wrap", gap: "0.5rem" }}>
-            {ENDPOINTS.map((ep) => (
-              <button
-                key={ep.id}
-                className="rx-btn"
-                disabled={loading}
-                onClick={() => void invokeEndpoint(ep)}
-              >
-                {ep.method} {ep.path} [{ep.epistemicStatus}]
-              </button>
-            ))}
-          </div>
-          {loading && <p>Executing request against reconstructed backend...</p>}
-          {error && <div className="rx-error">Error: {error}</div>}
-          {result !== null && (
-            <pre style={{ marginTop: "1rem", overflowX: "auto" }}>
-              {JSON.stringify(result, null, 2)}
-            </pre>
+            </>
           )}
-        </section>
-      </main>
+        </main>
+      </div>
     </div>
   );
 }

@@ -97,13 +97,14 @@ def _control_priority(control: DiscoveredControl) -> int:
     """Lower value = higher exploration priority."""
     order = {
         ControlKind.TAB: 1,
-        ControlKind.MENU_ITEM: 2,
-        ControlKind.LINK: 3,
-        ControlKind.BUTTON: 4,
-        ControlKind.DROPDOWN: 5,
-        ControlKind.DIALOG: 6,
-        ControlKind.SWITCH: 7,
-        ControlKind.FORM: 8,
+        ControlKind.SEARCH: 2,
+        ControlKind.MENU_ITEM: 3,
+        ControlKind.LINK: 4,
+        ControlKind.BUTTON: 5,
+        ControlKind.DROPDOWN: 6,
+        ControlKind.DIALOG: 7,
+        ControlKind.SWITCH: 8,
+        ControlKind.FORM: 9,
     }
     return order.get(control.kind, 10)
 
@@ -683,6 +684,8 @@ class DiscoveryEngine:
                             ControlKind.DROPDOWN,
                             ControlKind.SEARCH,
                         }
+                        and (c.name or c.text or "").strip().lower()
+                        not in {"skip navigation", "skip to content", "back"}
                         and not self._policy.is_consequential_action(c.name or c.text)
                     ],
                     key=_control_priority,

@@ -371,4 +371,5 @@ def test_frontend_contrast_and_sitemap_route_filtering(tmp_path: Path) -> None:
     app_tsx = (tmp_path / "src" / "App.tsx").read_text(encoding="utf-8")
     assert "/sitemaps/misc.xml" not in blueprint
     assert "Trending" in blueprint
-    assert "Page Links & Navigation" in app_tsx
+    assert "Quick Links" in app_tsx
+    assert "Interactive Actions" in app_tsx

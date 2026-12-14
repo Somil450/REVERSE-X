@@ -380,11 +380,13 @@
   try {
     const secNodes = Array.from(
       document.querySelectorAll(
-        'main h1, main h2, main h3, [role="main"] h2, [role="main"] h3, [role="main"] a[title], article, section, [role="article"], [class*="card" i], h1, h2'
+        'main h1, main h2, main h3, [role="main"] h2, [role="main"] h3, [role="main"] a[id*="title" i], [role="main"] a[title], article, section, [role="article"], [class*="card" i], h1, h2'
       )
-    ).slice(0, 32);
+    ).slice(0, 64);
     const seenSec = new Set();
+    const skipNoise = /^(info|shopping|infoshopping|skip navigation|tap to unmute|try searching to get started)$/i;
     for (const node of secNodes) {
+      if (!isVisible(node)) continue;
       const heading = (
         node.getAttribute?.('title') ||
         (node.querySelector ? node.querySelector('h1,h2,h3,a')?.innerText : null) ||
@@ -394,18 +396,31 @@
         .trim()
         .split('\n')[0]
         .slice(0, 120);
-      if (!heading || seenSec.has(heading)) continue;
+      if (!heading || heading.length < 2 || skipNoise.test(heading) || seenSec.has(heading)) continue;
       seenSec.add(heading);
-      const summary = (node.innerText || node.getAttribute?.('aria-label') || '')
+      const cardContainer = node.closest?.(
+        'article, [role="article"], li, [class*="card" i], [class*="renderer" i]'
+      );
+      const rawSummary = (
+        (cardContainer ? cardContainer.innerText : '') ||
+        node.innerText ||
+        node.getAttribute?.('aria-label') ||
+        ''
+      )
         .trim()
-        .replace(/\s+/g, ' ')
-        .slice(0, 220);
-      const linkEl = node.tagName.toLowerCase() === 'a' ? node : node.querySelector?.('a[href]');
+        .replace(/\s+/g, ' ');
+      const summary = rawSummary.slice(0, 220);
+      if (/tap to unmute|restart your device/i.test(summary)) continue;
+      const linkEl =
+        node.tagName.toLowerCase() === 'a'
+          ? node
+          : node.querySelector?.('a[href]') || cardContainer?.querySelector?.('a[href]');
       sections.push({
         heading,
         summary,
         href: linkEl ? linkEl.getAttribute('href') || '' : '',
       });
+      if (sections.length >= 24) break;
     }
   } catch (_) {}
 
