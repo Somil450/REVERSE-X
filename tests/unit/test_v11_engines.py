@@ -373,3 +373,16 @@ def test_frontend_contrast_and_sitemap_route_filtering(tmp_path: Path) -> None:
     assert "Trending" in blueprint
     assert "Quick Links" in app_tsx
     assert "Interactive Actions" in app_tsx
+
+
+def test_schema_inferrer_bounds_deeply_nested_payloads() -> None:
+    import json
+
+    from core.network.schema_inferrer import infer_json_schema, merge_json_schemas
+
+    deep: dict[str, object] = {"leaf": 1}
+    for i in range(18):
+        deep = {f"level_{i}": [deep, {"alt": i}]}
+    s1 = infer_json_schema(deep)
+    s2 = merge_json_schemas(s1, infer_json_schema({"level_17": "text"}))
+    assert len(json.dumps(s2)) < 4096

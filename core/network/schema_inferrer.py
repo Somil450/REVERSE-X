@@ -25,8 +25,10 @@ def normalize_api_path(path: str) -> str:
     return "/" + "/".join(out)
 
 
-def infer_json_schema(value: Any) -> dict[str, Any]:
-    """Infer a minimal JSON Schema fragment from a Python JSON value."""
+def infer_json_schema(
+    value: Any, *, _depth: int = 0, max_depth: int = 6, max_props: int = 24
+) -> dict[str, Any]:
+    """Infer a bounded JSON Schema fragment from a Python JSON value."""
     if value is None:
         return {"type": "null"}
     if isinstance(value, bool):
@@ -38,15 +40,29 @@ def infer_json_schema(value: Any) -> dict[str, Any]:
     if isinstance(value, str):
         return {"type": "string"}
     if isinstance(value, list):
+        if _depth >= max_depth:
+            return {"type": "array"}
         if not value:
             return {"type": "array", "items": {}}
-        item_schemas = [infer_json_schema(item) for item in value[:10]]
+        item_schemas = [
+            infer_json_schema(item, _depth=_depth + 1, max_depth=max_depth, max_props=max_props)
+            for item in value[:3]
+        ]
         merged = item_schemas[0]
         for s in item_schemas[1:]:
-            merged = merge_json_schemas(merged, s)
+            merged = merge_json_schemas(
+                merged, s, _depth=_depth + 1, max_depth=max_depth, max_props=max_props
+            )
         return {"type": "array", "items": merged}
     if isinstance(value, dict):
-        props = {str(k): infer_json_schema(v) for k, v in value.items()}
+        if _depth >= max_depth:
+            return {"type": "object"}
+        props = {
+            str(k): infer_json_schema(
+                v, _depth=_depth + 1, max_depth=max_depth, max_props=max_props
+            )
+            for k, v in list(value.items())[:max_props]
+        }
         return {
             "type": "object",
             "properties": props,
@@ -55,23 +71,43 @@ def infer_json_schema(value: Any) -> dict[str, Any]:
     return {}
 
 
-def merge_json_schemas(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
-    """Merge two JSON schemas conservatively, tracking optional vs required fields."""
+def merge_json_schemas(
+    a: dict[str, Any],
+    b: dict[str, Any],
+    *,
+    _depth: int = 0,
+    max_depth: int = 6,
+    max_props: int = 24,
+) -> dict[str, Any]:
+    """Merge two JSON schemas conservatively with bounded recursion depth and width."""
     if not a:
         return dict(b)
     if not b:
         return dict(a)
+    if _depth >= max_depth:
+        t = a.get("type") or b.get("type") or "object"
+        return {"type": t}
     if a.get("type") != b.get("type"):
-        types = sorted({str(a.get("type", "any")), str(b.get("type", "any"))})
+        ta = a.get("type", "any")
+        tb = b.get("type", "any")
+        la = [str(x) for x in ta] if isinstance(ta, list) else [str(ta)]
+        lb = [str(x) for x in tb] if isinstance(tb, list) else [str(tb)]
+        types = sorted(set(la + lb))
         return {"type": types}
     if a.get("type") == "object":
         props_a = a.get("properties", {})
         props_b = b.get("properties", {})
-        all_keys = sorted(set(props_a) | set(props_b))
+        all_keys = sorted(set(props_a) | set(props_b))[:max_props]
         merged_props: dict[str, Any] = {}
         for k in all_keys:
             if k in props_a and k in props_b:
-                merged_props[k] = merge_json_schemas(props_a[k], props_b[k])
+                merged_props[k] = merge_json_schemas(
+                    props_a[k],
+                    props_b[k],
+                    _depth=_depth + 1,
+                    max_depth=max_depth,
+                    max_props=max_props,
+                )
             else:
                 merged_props[k] = props_a.get(k, props_b.get(k, {}))
         req_a = set(a.get("required", []))
@@ -79,12 +115,18 @@ def merge_json_schemas(a: dict[str, Any], b: dict[str, Any]) -> dict[str, Any]:
         return {
             "type": "object",
             "properties": merged_props,
-            "required": sorted(req_a & req_b),
+            "required": sorted((req_a & req_b) & set(all_keys)),
         }
     if a.get("type") == "array":
         return {
             "type": "array",
-            "items": merge_json_schemas(a.get("items", {}), b.get("items", {})),
+            "items": merge_json_schemas(
+                a.get("items", {}),
+                b.get("items", {}),
+                _depth=_depth + 1,
+                max_depth=max_depth,
+                max_props=max_props,
+            ),
         }
     return dict(a)
 
