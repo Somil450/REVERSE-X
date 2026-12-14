@@ -474,24 +474,37 @@ class ReverseXWorkflowRunner:
         interactor: InteractionEngine | None = ctx["interactor"]
         planned = list(state.get("planned_actions", []))
 
-        if not planned and interactor is not None:
+        if not planned and int(state.get("actions_executed", 0)) == 0 and interactor is not None:
             disc = DiscoveryResult.model_validate(
                 state.get("discovery_result")
                 or {"target_url": state["target_url"], "strategy": "priority"}
             )
             policy = self._get_policy(state)
             seen_action_keys: set[tuple[str, str]] = set()
+            seen_global_labels: set[tuple[str, str]] = set()
             all_cmds: list[dict[str, Any]] = []
-            for page in disc.pages[: max(1, policy.policy.max_pages)]:
+            max_replay_actions = min(max(1, policy.policy.max_actions), 15)
+            for page in disc.pages[: max(1, min(policy.policy.max_pages, 15))]:
+                per_page_count = 0
                 for cmd in interactor.plan_page_interactions(page):
+                    lbl_norm = (cmd.label or "").strip().lower()
+                    if lbl_norm in {"skip navigation", "skip to content", "back"}:
+                        continue
                     cmd_key = (page.url, cmd.selector)
-                    if cmd_key in seen_action_keys:
+                    g_key = (cmd.action_type.value, lbl_norm or cmd.selector)
+                    if cmd_key in seen_action_keys or g_key in seen_global_labels:
                         continue
                     seen_action_keys.add(cmd_key)
+                    seen_global_labels.add(g_key)
                     dumped = cmd.model_dump(mode="json")
                     dumped["page_url"] = page.url
                     all_cmds.append(dumped)
-            planned = all_cmds[: max(1, policy.policy.max_actions)]
+                    per_page_count += 1
+                    if per_page_count >= 6 or len(all_cmds) >= max_replay_actions:
+                        break
+                if len(all_cmds) >= max_replay_actions:
+                    break
+            planned = all_cmds[:max_replay_actions]
 
         if not planned:
             return {**cp, "pending_action": None}

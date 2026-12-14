@@ -367,6 +367,12 @@ class AnalysisExecutionService:
                         step_index=step_index,
                         state_snapshot=snap,
                     )
+                await self._jobs.update_progress(
+                    job_id,
+                    node_name=node_name,
+                    actions_executed=int(snap.get("actions_executed", 0)),
+                    experiments_executed=int(snap.get("experiments_executed", 0)),
+                )
                 await self.broadcaster.publish(
                     job_id, "checkpoint", {"node": node_name, "step": step_index}
                 )

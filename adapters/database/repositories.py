@@ -329,6 +329,27 @@ class SQLAlchemyJobRepository:
             await session.refresh(row)
             return _job_from_orm(row)
 
+    async def update_progress(
+        self,
+        job_id: str,
+        *,
+        node_name: str,
+        actions_executed: int | None = None,
+        experiments_executed: int | None = None,
+    ) -> None:
+        """Persist live workflow node and counter progress without firing lifecycle events."""
+        async with self._session_factory() as session:
+            row = await session.get(AnalysisJobORM, job_id)
+            if row is None:
+                return
+            row.current_node = node_name
+            if actions_executed is not None:
+                row.actions_executed = actions_executed
+            if experiments_executed is not None:
+                row.experiments_executed = experiments_executed
+            row.updated_at = utc_now()
+            await session.commit()
+
     async def list_events(self, job_id: str) -> list[JobEvent]:
         async with self._session_factory() as session:
             job = await session.get(AnalysisJobORM, job_id)
