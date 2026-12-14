@@ -1,5 +1,6 @@
 """Typed 17-node LangGraph workflow engine with checkpoint persistence and conditional routing."""
 
+import json
 import tempfile
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -114,6 +115,55 @@ class ReverseXGraphState(TypedDict, total=False):
     export_bundle: dict[str, Any]
 
 
+class _SafeCheckpointerSerde:
+    """Pure-Python checkpointer serializer avoiding native ormsgpack panics on scraped data."""
+
+    @staticmethod
+    def _encode_val(val: Any) -> Any:
+        if isinstance(val, tuple):
+            return {"__rx_tuple__": [_SafeCheckpointerSerde._encode_val(v) for v in val]}
+        if isinstance(val, list):
+            return [_SafeCheckpointerSerde._encode_val(v) for v in val]
+        if isinstance(val, dict):
+            return {str(k): _SafeCheckpointerSerde._encode_val(v) for k, v in val.items()}
+        if val is None or isinstance(val, bool | int | float | str):
+            return val
+        return str(val)
+
+    @staticmethod
+    def _decode_val(val: Any) -> Any:
+        if isinstance(val, list):
+            return [_SafeCheckpointerSerde._decode_val(v) for v in val]
+        if isinstance(val, dict):
+            if len(val) == 1 and "__rx_tuple__" in val:
+                return tuple(_SafeCheckpointerSerde._decode_val(v) for v in val["__rx_tuple__"])
+            return {k: _SafeCheckpointerSerde._decode_val(v) for k, v in val.items()}
+        return val
+
+    def dumps_typed(self, obj: Any) -> tuple[str, bytes]:
+        if obj is None:
+            return ("null", b"")
+        if isinstance(obj, bytes):
+            return ("bytes", obj)
+        if isinstance(obj, bytearray):
+            return ("bytearray", bytes(obj))
+        encoded = self._encode_val(obj)
+        raw = json.dumps(encoded, ensure_ascii=True, allow_nan=False).encode("utf-8")
+        return ("rx_json", raw)
+
+    def loads_typed(self, data: tuple[str, bytes]) -> Any:
+        kind, payload = data
+        if kind == "null":
+            return None
+        if kind == "bytes":
+            return payload
+        if kind == "bytearray":
+            return bytearray(payload)
+        if kind == "rx_json":
+            return self._decode_val(json.loads(payload.decode("utf-8")))
+        raise ValueError(f"Unsupported checkpoint serialization type: {kind}")
+
+
 class ReverseXWorkflowRunner:
     """Builds and executes the 17-node LangGraph workflow with durable checkpoints."""
 
@@ -151,7 +201,7 @@ class ReverseXWorkflowRunner:
         self._verify_traces = verify_traces
         self._control_signal_cb = control_signal_cb
         self._discovery_progress_cb = discovery_progress_cb
-        self._checkpointer = MemorySaver()
+        self._checkpointer = MemorySaver(serde=_SafeCheckpointerSerde())
         self._runtime_cache: dict[str, dict[str, Any]] = {}
 
     def build_graph(self) -> Any:
@@ -616,6 +666,14 @@ class ReverseXWorkflowRunner:
 
     async def _node_evidence_collection(self, state: ReverseXGraphState) -> dict[str, Any]:
         cp = await self._checkpoint(state, "evidence_collection")
+        phase = state.get("learning_phase", "exploration")
+        policy = self._get_policy(state)
+        if (
+            phase == "exploration"
+            and state.get("planned_actions")
+            and int(state.get("actions_executed", 0)) < policy.policy.max_actions
+        ):
+            return cp
         ctx = await self._ensure_runtime(state)
         net_engine: NetworkIntelligenceEngine = ctx["net"]
         actions = [ActionRecord.model_validate(a) for a in state.get("action_records", [])]
