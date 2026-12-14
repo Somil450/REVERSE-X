@@ -366,7 +366,8 @@ body {{
         client_lines = [
             "/* Independent API client wired exclusively to the reconstructed backend. */",
             "",
-            "const BASE_URL = import.meta.env.VITE_BACKEND_URL ?? 'http://127.0.0.1:8001';",
+            "const metaEnv = (import.meta as unknown as { env?: Record<string, string> }).env;",
+            "const BASE_URL = metaEnv?.VITE_BACKEND_URL ?? 'http://127.0.0.1:8001';",
             "",
             "export async function apiRequest<T = unknown>(",
             "  method: string,",
@@ -517,8 +518,8 @@ export interface EntitySpec {{
   fields: Array<{{ name: string; type: string; required: boolean }}>;
 }}
 
-export const SITE_TITLE = {json.dumps(site_title)};
-export const SITE_DESCRIPTION = {json.dumps(meta_desc)};
+export const SITE_TITLE: string = {json.dumps(site_title)};
+export const SITE_DESCRIPTION: string = {json.dumps(meta_desc)};
 export const TECHNOLOGIES: string[] = {json.dumps([t.name for t in discovery.technologies])};
 export const ROUTES: RouteSpec[] = {json.dumps(routes_meta, indent=2)};
 export const ENTITIES: EntitySpec[] = {json.dumps(entities_meta, indent=2)};
