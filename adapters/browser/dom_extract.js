@@ -456,9 +456,95 @@
       return `${t}:${r}:${el.children ? el.children.length : 0}`;
     });
 
+  let capturedCss = '';
+  try {
+    const cssChunks = [];
+    let cssLen = 0;
+    const pushCss = (chunk) => {
+      if (!chunk || cssLen >= 90000) return;
+      const sliced = chunk.slice(0, 90000 - cssLen);
+      cssChunks.push(sliced);
+      cssLen += sliced.length;
+    };
+    const bodyCs = document.body ? window.getComputedStyle(document.body) : null;
+    const rootCs = window.getComputedStyle(document.documentElement);
+    const rootVars = [];
+    for (let i = 0; i < rootCs.length && rootVars.length < 80; i++) {
+      const prop = rootCs[i];
+      if (prop && prop.startsWith('--')) {
+        const val = rootCs.getPropertyValue(prop).trim();
+        if (val && val.length <= 200) rootVars.push(`${prop}:${val};`);
+      }
+    }
+    if (bodyCs) {
+      pushCss(
+        `.rx-shadow-body{margin:0;min-height:100%;background:${bodyCs.backgroundColor || 'transparent'};color:${bodyCs.color || 'inherit'};font-family:${bodyCs.fontFamily || 'system-ui,sans-serif'};font-size:${bodyCs.fontSize || '16px'};line-height:${bodyCs.lineHeight || '1.5'};${rootVars.join('')}}`
+      );
+    }
+    for (const styleEl of Array.from(document.querySelectorAll('style')).slice(0, 40)) {
+      if (cssLen >= 90000) break;
+      const txt = styleEl.textContent || '';
+      if (txt.trim()) pushCss(txt);
+    }
+    for (const sheet of Array.from(document.styleSheets || []).slice(0, 30)) {
+      if (cssLen >= 90000) break;
+      try {
+        const rules = sheet.cssRules;
+        if (!rules) continue;
+        const buf = [];
+        for (let i = 0; i < rules.length && i < 600; i++) {
+          buf.push(rules[i].cssText);
+        }
+        pushCss(buf.join('\n'));
+      } catch (_) {}
+    }
+    capturedCss = cssChunks.join('\n');
+  } catch (_) {}
+
+  let capturedHtml = '';
+  try {
+    if (document.body) {
+      const clone = document.body.cloneNode(true);
+      for (const bad of Array.from(
+        clone.querySelectorAll('script,noscript,iframe,frame,frameset,object,embed,applet,style,link,meta,base')
+      )) {
+        bad.remove();
+      }
+      for (const el of Array.from(clone.querySelectorAll('*'))) {
+        if (el.hasAttribute('hidden') || el.style?.display === 'none') {
+          el.remove();
+          continue;
+        }
+        for (const attr of Array.from(el.attributes || [])) {
+          const name = attr.name.toLowerCase();
+          if (name.startsWith('on') || name === 'srcdoc' || name === 'ping') {
+            el.removeAttribute(attr.name);
+          } else if (
+            (name === 'href' || name === 'src' || name === 'action' || name === 'poster') &&
+            /^\s*(javascript|vbscript):/i.test(attr.value || '')
+          ) {
+            el.removeAttribute(attr.name);
+          }
+        }
+        const tag = el.tagName.toLowerCase();
+        if (tag === 'img' || tag === 'source') {
+          const rawSrc = el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('data-thumb') || '';
+          if (rawSrc && !/^(data:|blob:|javascript:)/i.test(rawSrc)) {
+            try {
+              el.setAttribute('src', new URL(rawSrc, window.location.href).href);
+            } catch (_) {}
+          }
+        }
+      }
+      capturedHtml = `<div class="rx-shadow-body">${clone.innerHTML}</div>`.slice(0, 120000);
+    }
+  } catch (_) {}
+
   return {
     title: document.title || '',
     html_snippet: htmlSnippet,
+    captured_html: capturedHtml,
+    captured_css: capturedCss,
     dom_depth: document.body ? maxDepth(document.body, 1) : 1,
     dom_node_count: allNodes.length,
     structure_tokens: structureTokens,

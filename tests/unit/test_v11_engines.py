@@ -386,3 +386,88 @@ def test_schema_inferrer_bounds_deeply_nested_payloads() -> None:
     s1 = infer_json_schema(deep)
     s2 = merge_json_schemas(s1, infer_json_schema({"level_17": "text"}))
     assert len(json.dumps(s2)) < 4096
+
+
+def test_html_css_sanitizer_strips_xss_and_scopes_shadow_body() -> None:
+    from core.synthesis.html_sanitizer import sanitize_captured_css, sanitize_captured_html
+
+    dirty_html = (
+        '<div class="hero" onclick="alert(1)"><script>evil()</script>'
+        '<iframe src="https://evil.test"></iframe>'
+        '<a href="javascript:alert(2)" data-tag="ok">Click</a>'
+        '<img src="https://cdn.example.com/a.png" onerror="steal()" />'
+        '<form action="javascript:void(0)"><button type="submit">Go</button></form></div>'
+    )
+    clean_html = sanitize_captured_html(dirty_html)
+    assert "<script" not in clean_html.lower()
+    assert "<iframe" not in clean_html.lower()
+    assert "onclick" not in clean_html.lower()
+    assert "onerror" not in clean_html.lower()
+    assert "javascript:" not in clean_html.lower()
+    assert "https://cdn.example.com/a.png" in clean_html
+    assert 'data-tag="ok"' in clean_html
+    assert ">Click</a>" in clean_html
+
+    dirty_css = (
+        "@import url('https://evil.test/x.css'); "
+        "</style><script>x</script>"
+        "body { background: #101010; } "
+        ".x { width: expression(alert(1)); }"
+    )
+    clean_css = sanitize_captured_css(dirty_css)
+    assert "</style" not in clean_css.lower()
+    assert "@import" not in clean_css.lower()
+    assert "expression(" not in clean_css.lower()
+    assert ":host, .rx-shadow-body" in clean_css
+
+
+def test_frontend_generator_builds_shadow_mirror_and_sanitizes(tmp_path: Path) -> None:
+    from core.domain.behavior import BehavioralIR
+    from core.domain.discovery import DiscoveryResult, PageSnapshot
+    from core.domain.network import NetworkIntelligenceReport
+    from core.synthesis.frontend_generator import ReactFrontendGenerator
+
+    css = "body { background: #111827; color: #f9fafb; } .card { padding: 12px; }"
+    disc = DiscoveryResult(
+        project_id="p_clone",
+        job_id="j_clone",
+        target_url="https://example.test/",
+        strategy="priority",
+        pages=[
+            PageSnapshot(
+                url="https://example.test/",
+                route_path="/",
+                title="Clone Home",
+                state_hash="h1",
+                captured_html=(
+                    '<main><h1 onclick="bad()">Welcome</h1><script>boom()</script></main>'
+                ),
+                captured_css=css,
+            ),
+            PageSnapshot(
+                url="https://example.test/about",
+                route_path="/about",
+                title="About",
+                state_hash="h2",
+                captured_html="<main><p>About page</p></main>",
+                captured_css=css,
+            ),
+        ],
+    )
+    gen = ReactFrontendGenerator()
+    res = gen.generate(
+        output_dir=tmp_path,
+        ir=BehavioralIR(project_id="p_clone", job_id="j_clone", target_url="https://example.test/"),
+        discovery=disc,
+        network_report=NetworkIntelligenceReport(),
+    )
+    assert "src/components/ShadowPageMirror.tsx" in list(res["files"])  # type: ignore[arg-type]
+    assert (tmp_path / "src" / "components" / "ShadowPageMirror.tsx").exists()
+
+    blueprint = (tmp_path / "src" / "data" / "blueprint.ts").read_text(encoding="utf-8")
+    assert "CSS_BUNDLES" in blueprint
+    assert "boom()" not in blueprint
+    assert "onclick" not in blueprint
+    assert "Welcome" in blueprint
+    # Identical CSS across two routes should be deduplicated into one bundle entry
+    assert blueprint.count(".card { padding: 12px; }") == 1

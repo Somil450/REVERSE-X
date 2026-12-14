@@ -36,6 +36,7 @@ from core.domain.discovery import (
 from core.exceptions import PolicyViolationError
 from core.logging import get_logger
 from core.security.policy import SecurityPolicyEngine
+from core.synthesis.html_sanitizer import sanitize_captured_css, sanitize_captured_html
 
 logger = get_logger(__name__)
 
@@ -507,4 +508,6 @@ class PlaywrightBrowserDriver:
             sections=list(raw.get("sections") or [])[:24],
             structured_payloads=redacted_structured,
             text_excerpt=raw["text_excerpt"],
+            captured_html=sanitize_captured_html(str(raw.get("captured_html") or "")),
+            captured_css=sanitize_captured_css(str(raw.get("captured_css") or "")),
         )

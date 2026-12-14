@@ -149,6 +149,8 @@ class PageSnapshot(BaseModel):
     sections: list[dict[str, Any]] = Field(default_factory=list)
     structured_payloads: list[dict[str, Any]] = Field(default_factory=list)
     text_excerpt: str = ""
+    captured_html: str = ""
+    captured_css: str = ""
     captured_at: datetime = Field(default_factory=utc_now)
 
 

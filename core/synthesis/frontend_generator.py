@@ -2,6 +2,7 @@
 
 import json
 import re
+from hashlib import sha1
 from pathlib import Path
 from typing import Any
 
@@ -9,6 +10,7 @@ from core.domain.behavior import BehavioralIR
 from core.domain.discovery import ControlKind, DiscoveryResult
 from core.domain.network import NetworkIntelligenceReport
 from core.synthesis.db_generator import _safe_identifier, _table_name
+from core.synthesis.html_sanitizer import sanitize_captured_css, sanitize_captured_html
 
 
 def _parse_rgb(val: str | None) -> tuple[int, int, int] | None:
@@ -421,6 +423,7 @@ body {{
                     corr_by_sel[corr.element_identifier] = int(ep_index_by_sig[sig])
 
         routes_meta = []
+        css_bundles: dict[str, str] = {}
         seen_routes: set[str] = set()
         for p in ranked_pages:
             if p.route_path in seen_routes:
@@ -443,10 +446,19 @@ body {{
                                 "zone": c.attributes.get("zone", "main"),
                             }
                         )
+            clean_html = sanitize_captured_html(p.captured_html)
+            clean_css = sanitize_captured_css(p.captured_css)
+            css_id = ""
+            if clean_css:
+                css_id = "css_" + sha1(clean_css.encode("utf-8")).hexdigest()[:10]
+                if css_id not in css_bundles:
+                    css_bundles[css_id] = clean_css
             routes_meta.append(
                 {
                     "route": p.route_path,
                     "title": p.title or p.route_path,
+                    "renderedHtml": clean_html,
+                    "cssId": css_id,
                     "sections": list(p.sections or [])[:16],
                     "links": page_links[:24],
                     "controls": [
@@ -468,7 +480,15 @@ body {{
                 break
         if not routes_meta:
             routes_meta = [
-                {"route": "/", "title": "Home", "sections": [], "links": [], "controls": []}
+                {
+                    "route": "/",
+                    "title": "Home",
+                    "renderedHtml": "",
+                    "cssId": "",
+                    "sections": [],
+                    "links": [],
+                    "controls": [],
+                }
             ]
 
         entities_meta = [
@@ -498,6 +518,9 @@ export interface EndpointSpec {{
 export interface RouteSpec {{
   route: string;
   title: string;
+  renderedHtml?: string;
+  cssId?: string;
+  capturedCss?: string;
   sections: Array<{{ heading: string; summary: string; href: string }}>;
   links: Array<{{ label: string; href: string; zone: string }}>;
   controls: Array<{{
@@ -521,9 +544,164 @@ export interface EntitySpec {{
 export const SITE_TITLE: string = {json.dumps(site_title)};
 export const SITE_DESCRIPTION: string = {json.dumps(meta_desc)};
 export const TECHNOLOGIES: string[] = {json.dumps([t.name for t in discovery.technologies])};
+export const CSS_BUNDLES: Record<string, string> = {json.dumps(css_bundles, indent=2)};
 export const ROUTES: RouteSpec[] = {json.dumps(routes_meta, indent=2)};
 export const ENTITIES: EntitySpec[] = {json.dumps(entities_meta, indent=2)};
 export const ENDPOINTS: EndpointSpec[] = {json.dumps(endpoint_specs, indent=2)};
+"""
+
+        shadow_mirror_tsx = r"""import { useEffect, useRef } from "react";
+
+interface ShadowPageMirrorProps {
+  html: string;
+  css: string;
+  routePath: string;
+  onNavigate: (href: string) => void;
+  onActionInvoke: (hint: string, payload: Record<string, unknown>) => void;
+}
+
+function collectContainerInputs(container: ParentNode, tracked: Record<string, string>): Record<string, unknown> {
+  const payload: Record<string, unknown> = { ...tracked };
+  const fields = container.querySelectorAll("input, select, textarea");
+  fields.forEach((node, idx) => {
+    if (
+      node instanceof HTMLInputElement ||
+      node instanceof HTMLSelectElement ||
+      node instanceof HTMLTextAreaElement
+    ) {
+      const key =
+        node.getAttribute("name") ||
+        node.getAttribute("placeholder") ||
+        node.getAttribute("aria-label") ||
+        node.id ||
+        `field_${idx}`;
+      if (node instanceof HTMLInputElement && (node.type === "checkbox" || node.type === "radio")) {
+        if (node.checked) payload[key] = node.value || true;
+      } else if (node.value !== "") {
+        payload[key] = node.value;
+      }
+    }
+  });
+  return payload;
+}
+
+export default function ShadowPageMirror({
+  html,
+  css,
+  routePath,
+  onNavigate,
+  onActionInvoke,
+}: ShadowPageMirrorProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const valuesRef = useRef<Record<string, string>>({});
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+    const safeCss = css.replace(/<\/style/gi, "");
+    shadow.innerHTML = `<style>:host{display:block;width:100%;overflow-x:auto;box-sizing:border-box;}${safeCss}</style>${html}`;
+    valuesRef.current = {};
+
+    const handleInput = (ev: Event) => {
+      const target = ev.target;
+      if (
+        target instanceof HTMLInputElement ||
+        target instanceof HTMLSelectElement ||
+        target instanceof HTMLTextAreaElement
+      ) {
+        const key =
+          target.getAttribute("name") ||
+          target.getAttribute("placeholder") ||
+          target.getAttribute("aria-label") ||
+          target.id ||
+          "query";
+        valuesRef.current[key] = target.value;
+      }
+    };
+
+    const handleSubmit = (ev: Event) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      const target = ev.target;
+      const form = target instanceof HTMLFormElement ? target : null;
+      const payload = form
+        ? collectContainerInputs(form, valuesRef.current)
+        : { ...valuesRef.current };
+      const hint =
+        form?.getAttribute("aria-label") ||
+        form?.getAttribute("action") ||
+        `${routePath} submit`;
+      onActionInvoke(hint, payload);
+    };
+
+    const handleClick = (ev: Event) => {
+      const rawTarget = ev.target;
+      const el =
+        rawTarget instanceof Element
+          ? rawTarget
+          : rawTarget instanceof Node
+            ? rawTarget.parentElement
+            : null;
+      if (!el) return;
+
+      const submitBtn = el.closest("button[type='submit'], input[type='submit']");
+      if (submitBtn && submitBtn.closest("form")) {
+        return;
+      }
+
+      const anchor = el.closest("a[href]");
+      if (anchor) {
+        const href = anchor.getAttribute("href") || "";
+        if (href && !href.startsWith("#")) {
+          ev.preventDefault();
+          ev.stopPropagation();
+          onNavigate(href);
+          return;
+        }
+      }
+
+      const btn = el.closest("button, input[type='button'], [role='button'], yt-button-shape");
+      if (btn) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        const container = btn.closest("form, section, main") ?? shadow;
+        const payload = collectContainerInputs(container, valuesRef.current);
+        const hint =
+          btn.getAttribute("aria-label") ||
+          btn.textContent?.trim() ||
+          btn.getAttribute("title") ||
+          `${routePath} action`;
+        onActionInvoke(hint, payload);
+      }
+    };
+
+    shadow.addEventListener("input", handleInput);
+    shadow.addEventListener("change", handleInput);
+    shadow.addEventListener("submit", handleSubmit);
+    shadow.addEventListener("click", handleClick);
+    return () => {
+      shadow.removeEventListener("input", handleInput);
+      shadow.removeEventListener("change", handleInput);
+      shadow.removeEventListener("submit", handleSubmit);
+      shadow.removeEventListener("click", handleClick);
+    };
+  }, [html, css, routePath, onNavigate, onActionInvoke]);
+
+  return (
+    <div
+      ref={hostRef}
+      style={{
+        width: "100%",
+        minHeight: "72vh",
+        borderRadius: "10px",
+        overflow: "hidden",
+        border: "1px solid var(--border-subtle)",
+        background: "var(--bg-page)",
+      }}
+    />
+  );
+}
 """
 
         entity_explorer_tsx = """import { useEffect, useState } from "react";
@@ -683,10 +861,12 @@ export default function EntityExplorer() {
 }
 """
 
-        app_tsx = r"""import { useState } from "react";
+        app_tsx = r"""import { useCallback, useState } from "react";
 import { apiRequest } from "./api/client";
 import EntityExplorer from "./components/EntityExplorer";
+import ShadowPageMirror from "./components/ShadowPageMirror";
 import {
+  CSS_BUNDLES,
   ENDPOINTS,
   ROUTES,
   SITE_DESCRIPTION,
@@ -697,15 +877,23 @@ import {
 
 export default function App() {
   const [activeRoute, setActiveRoute] = useState<string>(ROUTES[0]?.route ?? "/");
-  const [studioTab, setStudioTab] = useState<"ui" | "backend">("ui");
+  const hasInitialClone = Boolean(ROUTES[0]?.renderedHtml);
+  const [studioTab, setStudioTab] = useState<"clone" | "ui" | "backend">(
+    hasInitialClone ? "clone" : "ui"
+  );
   const [filterText, setFilterText] = useState<string>("");
   const [selectedCard, setSelectedCard] = useState<{ heading: string; summary: string; href: string } | null>(null);
   const [formState, setFormState] = useState<Record<string, unknown>>({});
   const [loading, setLoading] = useState<boolean>(false);
   const [error, setError] = useState<string | null>(null);
   const [result, setResult] = useState<unknown>(null);
+  const [lastActionLabel, setLastActionLabel] = useState<string>("");
 
   const currentView = ROUTES.find((r) => r.route === activeRoute) ?? ROUTES[0];
+  const currentHtml = currentView?.renderedHtml ?? "";
+  const currentCss =
+    currentView?.capturedCss ?? (currentView?.cssId ? (CSS_BUNDLES[currentView.cssId] ?? "") : "");
+  const effectiveTab = studioTab === "clone" && !currentHtml ? "ui" : studioTab;
   const q = filterText.trim().toLowerCase();
   const visibleSections = (currentView?.sections ?? []).filter(
     (s) => !q || s.heading.toLowerCase().includes(q) || s.summary.toLowerCase().includes(q)
@@ -719,29 +907,61 @@ export default function App() {
     (l) => !q || l.label.toLowerCase().includes(q) || l.href.toLowerCase().includes(q)
   );
 
-  function navigateToHref(href: string) {
-    const cleaned = href.replace(/^https?:\/\/[^/]+/, "") || "/";
-    const match = ROUTES.find((r) => r.route === cleaned || cleaned.startsWith(r.route + "?"));
-    if (match) {
-      setActiveRoute(match.route);
-      setSelectedCard(null);
-      setStudioTab("ui");
-    }
-  }
+  const invokeEndpoint = useCallback(
+    async (ep: EndpointSpec, overrideBody?: Record<string, unknown>, label?: string) => {
+      setLoading(true);
+      setError(null);
+      setLastActionLabel(label || `${ep.method} ${ep.path}`);
+      try {
+        const path = ep.path.replace("{id}", "1").replace("{item_id}", "1");
+        const data = await apiRequest(ep.method, path, overrideBody ?? formState);
+        setResult(data);
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Request failed");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [formState]
+  );
 
-  async function invokeEndpoint(ep: EndpointSpec, overrideBody?: Record<string, unknown>) {
-    setLoading(true);
-    setError(null);
-    try {
-      const path = ep.path.replace("{id}", "1").replace("{item_id}", "1");
-      const data = await apiRequest(ep.method, path, overrideBody ?? formState);
-      setResult(data);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Request failed");
-    } finally {
-      setLoading(false);
-    }
-  }
+  const navigateToHref = useCallback(
+    (href: string) => {
+      const cleaned = href.replace(/^https?:\/\/[^/]+/, "") || "/";
+      const basePath = cleaned.split("?")[0] || "/";
+      const match = ROUTES.find((r) => r.route === cleaned || r.route === basePath);
+      if (match) {
+        setActiveRoute(match.route);
+        setSelectedCard(null);
+        setStudioTab(match.renderedHtml ? "clone" : "ui");
+        return;
+      }
+      const fallbackEp =
+        ENDPOINTS.find((ep) => basePath !== "/" && ep.path.includes(basePath.split("/")[1] || "")) ??
+        ENDPOINTS[0];
+      if (fallbackEp) {
+        void invokeEndpoint(fallbackEp, { route: cleaned }, `Navigate -> ${cleaned}`);
+      }
+    },
+    [invokeEndpoint]
+  );
+
+  const handleShadowAction = useCallback(
+    (hint: string, payload: Record<string, unknown>) => {
+      const words = hint.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+      const matched =
+        ENDPOINTS.find((ep) => words.some((w) => ep.path.toLowerCase().includes(w))) ??
+        ENDPOINTS.find((ep) => /search|results|submit|create|order|calc/i.test(ep.path)) ??
+        ENDPOINTS[0];
+      if (matched) {
+        void invokeEndpoint(matched, payload, hint);
+      } else {
+        setLastActionLabel(hint);
+        setResult({ capturedAction: hint, payload });
+      }
+    },
+    [invokeEndpoint]
+  );
 
   async function handleGlobalSearch(e: React.FormEvent) {
     e.preventDefault();
@@ -749,7 +969,7 @@ export default function App() {
     const searchEp =
       ENDPOINTS.find((ep) => /search|results|browse|query/i.test(ep.path)) ?? ENDPOINTS[0];
     if (searchEp) {
-      await invokeEndpoint(searchEp, { query: filterText.trim(), q: filterText.trim() });
+      await invokeEndpoint(searchEp, { query: filterText.trim(), q: filterText.trim() }, "Search");
     }
   }
 
@@ -758,7 +978,7 @@ export default function App() {
       <header className="rx-header">
         <div
           style={{
-            maxWidth: "1360px",
+            maxWidth: "1440px",
             margin: "0 auto",
             display: "flex",
             flexWrap: "wrap",
@@ -795,7 +1015,7 @@ export default function App() {
 
           <form
             onSubmit={(e) => void handleGlobalSearch(e)}
-            style={{ flex: "1 1 280px", maxWidth: "460px", display: "flex", gap: "0.45rem" }}
+            style={{ flex: "1 1 260px", maxWidth: "420px", display: "flex", gap: "0.45rem" }}
           >
             <input
               type="search"
@@ -810,14 +1030,22 @@ export default function App() {
           </form>
 
           <div style={{ display: "flex", gap: "0.45rem", flexWrap: "wrap" }}>
+            {currentHtml && (
+              <button
+                className={`rx-pill ${effectiveTab === "clone" ? "rx-pill-active" : ""}`}
+                onClick={() => setStudioTab("clone")}
+              >
+                Live Site UI ({ROUTES.length})
+              </button>
+            )}
             <button
-              className={`rx-pill ${studioTab === "ui" ? "rx-pill-active" : ""}`}
+              className={`rx-pill ${effectiveTab === "ui" ? "rx-pill-active" : ""}`}
               onClick={() => setStudioTab("ui")}
             >
-              App ({ROUTES.length} Views)
+              Structured Controls
             </button>
             <button
-              className={`rx-pill ${studioTab === "backend" ? "rx-pill-active" : ""}`}
+              className={`rx-pill ${effectiveTab === "backend" ? "rx-pill-active" : ""}`}
               onClick={() => setStudioTab("backend")}
             >
               API &amp; SQLite ({ENDPOINTS.length})
@@ -826,6 +1054,48 @@ export default function App() {
         </div>
       </header>
 
+      {effectiveTab === "clone" ? (
+        <div style={{ maxWidth: "1480px", margin: "0 auto", padding: "0.75rem 1rem" }}>
+          {ROUTES.length > 1 && (
+            <div style={{ display: "flex", gap: "0.4rem", flexWrap: "wrap", marginBottom: "0.65rem" }}>
+              {ROUTES.slice(0, 14).map((r) => (
+                <button
+                  key={r.route}
+                  className={`rx-pill ${r.route === activeRoute ? "rx-pill-active" : ""}`}
+                  onClick={() => setActiveRoute(r.route)}
+                >
+                  {r.route}
+                </button>
+              ))}
+            </div>
+          )}
+
+          {(result !== null || error) && (
+            <section className="rx-card" style={{ marginBottom: "0.75rem", borderColor: "var(--accent-primary)" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <strong>Reconstructed Action: {lastActionLabel}</strong>
+                <button className="rx-pill" onClick={() => { setResult(null); setError(null); }}>
+                  Close
+                </button>
+              </div>
+              {error && <div className="rx-error" style={{ marginTop: "0.4rem" }}>Error: {error}</div>}
+              {result !== null && (
+                <pre style={{ marginTop: "0.4rem", overflowX: "auto", fontSize: "0.78rem", maxHeight: "180px" }}>
+                  {JSON.stringify(result, null, 2)}
+                </pre>
+              )}
+            </section>
+          )}
+
+          <ShadowPageMirror
+            html={currentHtml}
+            css={currentCss}
+            routePath={currentView?.route ?? "/"}
+            onNavigate={navigateToHref}
+            onActionInvoke={handleShadowAction}
+          />
+        </div>
+      ) : (
       <div className="rx-shell">
         <aside className="rx-sidebar">
           <div style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--fg-muted)", padding: "0 0.5rem 0.25rem", textTransform: "uppercase" }}>
@@ -834,11 +1104,11 @@ export default function App() {
           {ROUTES.slice(0, 12).map((r) => (
             <button
               key={r.route}
-              className={`rx-nav-item ${r.route === activeRoute && studioTab === "ui" ? "rx-nav-item-active" : ""}`}
+              className={`rx-nav-item ${r.route === activeRoute && effectiveTab === "ui" ? "rx-nav-item-active" : ""}`}
               onClick={() => {
                 setActiveRoute(r.route);
                 setSelectedCard(null);
-                setStudioTab("ui");
+                setStudioTab(r.renderedHtml ? "clone" : "ui");
               }}
               title={r.route}
             >
@@ -865,7 +1135,7 @@ export default function App() {
         </aside>
 
         <main style={{ minWidth: 0 }}>
-          {studioTab === "ui" ? (
+          {effectiveTab === "ui" ? (
             <>
               {selectedCard && (
                 <section className="rx-card" style={{ borderColor: "var(--accent-primary)" }}>
@@ -1062,6 +1332,7 @@ export default function App() {
           )}
         </main>
       </div>
+      )}
     </div>
   );
 }
@@ -1091,6 +1362,7 @@ createRoot(document.getElementById("root")!).render(
         (api_dir / "client.ts").write_text("\n".join(client_lines) + "\n", encoding="utf-8")
         (data_dir / "blueprint.ts").write_text(blueprint_ts, encoding="utf-8")
         (components_dir / "EntityExplorer.tsx").write_text(entity_explorer_tsx, encoding="utf-8")
+        (components_dir / "ShadowPageMirror.tsx").write_text(shadow_mirror_tsx, encoding="utf-8")
         (src_dir / "App.tsx").write_text(app_tsx, encoding="utf-8")
         (src_dir / "main.tsx").write_text(main_tsx, encoding="utf-8")
 
@@ -1108,6 +1380,7 @@ createRoot(document.getElementById("root")!).render(
                 "src/api/client.ts",
                 "src/data/blueprint.ts",
                 "src/components/EntityExplorer.tsx",
+                "src/components/ShadowPageMirror.tsx",
                 "src/App.tsx",
                 "src/main.tsx",
             ],
