@@ -457,23 +457,26 @@
     });
 
   let capturedCss = '';
+  const stylesheetLinks = [];
   try {
+    const MAX_CSS = 500000;
     const cssChunks = [];
     let cssLen = 0;
     const pushCss = (chunk) => {
-      if (!chunk || cssLen >= 90000) return;
-      const sliced = chunk.slice(0, 90000 - cssLen);
-      cssChunks.push(sliced);
-      cssLen += sliced.length;
+      if (!chunk) return;
+      const trimmed = chunk.trim();
+      if (!trimmed || cssLen + trimmed.length + 1 > MAX_CSS) return;
+      cssChunks.push(trimmed);
+      cssLen += trimmed.length + 1;
     };
     const bodyCs = document.body ? window.getComputedStyle(document.body) : null;
     const rootCs = window.getComputedStyle(document.documentElement);
     const rootVars = [];
-    for (let i = 0; i < rootCs.length && rootVars.length < 80; i++) {
+    for (let i = 0; i < rootCs.length && rootVars.length < 150; i++) {
       const prop = rootCs[i];
       if (prop && prop.startsWith('--')) {
         const val = rootCs.getPropertyValue(prop).trim();
-        if (val && val.length <= 200) rootVars.push(`${prop}:${val};`);
+        if (val && val.length <= 240) rootVars.push(`${prop}:${val};`);
       }
     }
     if (bodyCs) {
@@ -481,22 +484,38 @@
         `.rx-shadow-body{margin:0;min-height:100%;background:${bodyCs.backgroundColor || 'transparent'};color:${bodyCs.color || 'inherit'};font-family:${bodyCs.fontFamily || 'system-ui,sans-serif'};font-size:${bodyCs.fontSize || '16px'};line-height:${bodyCs.lineHeight || '1.5'};${rootVars.join('')}}`
       );
     }
-    for (const styleEl of Array.from(document.querySelectorAll('style')).slice(0, 40)) {
-      if (cssLen >= 90000) break;
-      const txt = styleEl.textContent || '';
-      if (txt.trim()) pushCss(txt);
+    for (const styleEl of Array.from(document.querySelectorAll('style')).slice(0, 120)) {
+      pushCss(styleEl.textContent || '');
     }
-    for (const sheet of Array.from(document.styleSheets || []).slice(0, 30)) {
-      if (cssLen >= 90000) break;
+    for (const sheet of Array.from(document.styleSheets || []).slice(0, 80)) {
       try {
         const rules = sheet.cssRules;
         if (!rules) continue;
-        const buf = [];
-        for (let i = 0; i < rules.length && i < 600; i++) {
-          buf.push(rules[i].cssText);
+        for (let i = 0; i < rules.length && i < 2500; i++) {
+          pushCss(rules[i].cssText);
         }
-        pushCss(buf.join('\n'));
+      } catch (_) {
+        if (sheet.href && /^https?:\/\//i.test(sheet.href)) {
+          stylesheetLinks.push(sheet.href);
+        }
+      }
+    }
+    for (const linkEl of Array.from(document.querySelectorAll('link[rel="stylesheet"][href]')).slice(0, 20)) {
+      try {
+        const absHref = new URL(linkEl.getAttribute('href') || '', window.location.href).href;
+        if (/^https?:\/\//i.test(absHref) && !stylesheetLinks.includes(absHref)) {
+          stylesheetLinks.push(absHref);
+        }
       } catch (_) {}
+    }
+    // Capture Web Component open Shadow DOM stylesheets so custom elements style accurately
+    for (const host of Array.from(document.querySelectorAll('*')).slice(0, 1200)) {
+      if (cssLen >= MAX_CSS) break;
+      if (host.shadowRoot) {
+        for (const srStyle of Array.from(host.shadowRoot.querySelectorAll('style'))) {
+          pushCss(srStyle.textContent || '');
+        }
+      }
     }
     capturedCss = cssChunks.join('\n');
   } catch (_) {}
@@ -511,9 +530,14 @@
         bad.remove();
       }
       for (const el of Array.from(clone.querySelectorAll('*'))) {
-        if (el.hasAttribute('hidden') || el.style?.display === 'none') {
-          el.remove();
-          continue;
+        const tag = el.tagName.toLowerCase();
+        const isSvgAsset = tag === 'svg' || tag === 'defs' || tag === 'symbol' || tag === 'path' || Boolean(el.closest('svg,defs'));
+        if (!isSvgAsset && (el.hasAttribute('hidden') || el.style?.display === 'none')) {
+          if (!el.querySelector('main, header, nav, form, article, section')) {
+            el.remove();
+            continue;
+          }
+          el.removeAttribute('hidden');
         }
         for (const attr of Array.from(el.attributes || [])) {
           const name = attr.name.toLowerCase();
@@ -526,7 +550,6 @@
             el.removeAttribute(attr.name);
           }
         }
-        const tag = el.tagName.toLowerCase();
         if (tag === 'img' || tag === 'source') {
           const rawSrc = el.getAttribute('src') || el.getAttribute('data-src') || el.getAttribute('data-thumb') || '';
           if (rawSrc && !/^(data:|blob:|javascript:)/i.test(rawSrc)) {
@@ -536,7 +559,16 @@
           }
         }
       }
-      capturedHtml = `<div class="rx-shadow-body">${clone.innerHTML}</div>`.slice(0, 120000);
+      const rawBody = clone.innerHTML;
+      const MAX_HTML = 580000;
+      if (rawBody.length <= MAX_HTML) {
+        capturedHtml = `<div class="rx-shadow-body">${rawBody}</div>`;
+      } else {
+        // Trim strictly on complete tag closure so partial open tags never escape as literal text
+        const cutPos = rawBody.lastIndexOf('>', MAX_HTML);
+        const safeSlice = cutPos > 0 ? rawBody.slice(0, cutPos + 1) : '';
+        capturedHtml = `<div class="rx-shadow-body">${safeSlice}</div>`;
+      }
     }
   } catch (_) {}
 
@@ -545,6 +577,7 @@
     html_snippet: htmlSnippet,
     captured_html: capturedHtml,
     captured_css: capturedCss,
+    stylesheet_links: stylesheetLinks.slice(0, 20),
     dom_depth: document.body ? maxDepth(document.body, 1) : 1,
     dom_node_count: allNodes.length,
     structure_tokens: structureTokens,

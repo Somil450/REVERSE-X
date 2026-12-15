@@ -151,6 +151,7 @@ class PageSnapshot(BaseModel):
     text_excerpt: str = ""
     captured_html: str = ""
     captured_css: str = ""
+    stylesheet_links: list[str] = Field(default_factory=list)
     captured_at: datetime = Field(default_factory=utc_now)
 
 

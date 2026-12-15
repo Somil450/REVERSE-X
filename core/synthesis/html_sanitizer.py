@@ -72,7 +72,7 @@ def sanitize_inline_style(style_text: str) -> str:
     return style_text
 
 
-def sanitize_captured_css(raw_css: str, *, max_chars: int = 100_000) -> str:
+def sanitize_captured_css(raw_css: str, *, max_chars: int = 500_000) -> str:
     """Sanitize extracted CSS rules for safe Shadow DOM injection."""
     if not raw_css:
         return ""
@@ -187,7 +187,7 @@ class _SanitizingHTMLParser(HTMLParser):
         return "".join(self._parts)
 
 
-def sanitize_captured_html(raw_html: str, *, max_chars: int = 120_000) -> str:
+def sanitize_captured_html(raw_html: str, *, max_chars: int = 600_000) -> str:
     """Remove executable scripts, event handlers, and unsafe URLs from captured HTML."""
     if not raw_html:
         return ""

@@ -60,9 +60,17 @@ class ArtifactExporter:
         backend_dir = project_dir / "backend"
         frontend_dir = project_dir / "frontend"
 
-        backend_meta = self._backend_gen.generate(
-            output_dir=backend_dir, ir=ir, network_report=network_report
-        )
+        if isinstance(self._backend_gen, FastAPIBackendGenerator):
+            backend_meta = self._backend_gen.generate(
+                output_dir=backend_dir,
+                ir=ir,
+                network_report=network_report,
+                discovery=discovery,
+            )
+        else:
+            backend_meta = self._backend_gen.generate(
+                output_dir=backend_dir, ir=ir, network_report=network_report
+            )
         frontend_meta = self._frontend_gen.generate(
             output_dir=frontend_dir, ir=ir, discovery=discovery, network_report=network_report
         )

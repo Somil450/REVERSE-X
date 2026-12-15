@@ -160,7 +160,12 @@ class ReactFrontendGenerator:
             ui_pages,
             key=lambda p: (
                 0 if p.route_path in {"/", ""} else 1,
-                -(len(p.controls) * 2 + len(p.sections) * 2),
+                0 if p.captured_html else 1,
+                -(
+                    len(p.controls) * 2
+                    + len(p.sections) * 2
+                    + min(len(p.captured_html) // 1000, 100)
+                ),
             ),
         )
         site_title = (
@@ -459,6 +464,11 @@ body {{
                     "title": p.title or p.route_path,
                     "renderedHtml": clean_html,
                     "cssId": css_id,
+                    "stylesheetLinks": [
+                        str(u)
+                        for u in list(p.stylesheet_links or [])[:20]
+                        if isinstance(u, str) and u.startswith(("http://", "https://"))
+                    ],
                     "sections": list(p.sections or [])[:16],
                     "links": page_links[:24],
                     "controls": [
@@ -521,6 +531,7 @@ export interface RouteSpec {{
   renderedHtml?: string;
   cssId?: string;
   capturedCss?: string;
+  stylesheetLinks?: string[];
   sections: Array<{{ heading: string; summary: string; href: string }}>;
   links: Array<{{ label: string; href: string; zone: string }}>;
   controls: Array<{{
@@ -555,6 +566,7 @@ export const ENDPOINTS: EndpointSpec[] = {json.dumps(endpoint_specs, indent=2)};
 interface ShadowPageMirrorProps {
   html: string;
   css: string;
+  stylesheetLinks?: string[];
   routePath: string;
   onNavigate: (href: string) => void;
   onActionInvoke: (hint: string, payload: Record<string, unknown>) => void;
@@ -588,6 +600,7 @@ function collectContainerInputs(container: ParentNode, tracked: Record<string, s
 export default function ShadowPageMirror({
   html,
   css,
+  stylesheetLinks = [],
   routePath,
   onNavigate,
   onActionInvoke,
@@ -600,7 +613,11 @@ export default function ShadowPageMirror({
     if (!host) return;
     const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
     const safeCss = css.replace(/<\/style/gi, "");
-    shadow.innerHTML = `<style>:host{display:block;width:100%;overflow-x:auto;box-sizing:border-box;}${safeCss}</style>${html}`;
+    const safeLinks = stylesheetLinks
+      .filter((u) => /^https?:\/\//i.test(u))
+      .map((u) => `<link rel="stylesheet" href="${u.replace(/["'<>]/g, "")}" />`)
+      .join("");
+    shadow.innerHTML = `${safeLinks}<style>:host{display:block;width:100%;overflow-x:auto;box-sizing:border-box;}${safeCss}</style>${html}`;
     valuesRef.current = {};
 
     const handleInput = (ev: Event) => {
@@ -686,7 +703,7 @@ export default function ShadowPageMirror({
       shadow.removeEventListener("submit", handleSubmit);
       shadow.removeEventListener("click", handleClick);
     };
-  }, [html, css, routePath, onNavigate, onActionInvoke]);
+  }, [html, css, stylesheetLinks, routePath, onNavigate, onActionInvoke]);
 
   return (
     <div
@@ -947,12 +964,44 @@ export default function App() {
   );
 
   const handleShadowAction = useCallback(
-    (hint: string, payload: Record<string, unknown>) => {
+    async (hint: string, payload: Record<string, unknown>) => {
       const words = hint.toLowerCase().split(/\W+/).filter((w) => w.length > 2);
+      const qVal = Object.values(payload).find((v) => typeof v === "string" && v.trim().length > 0);
       const matched =
         ENDPOINTS.find((ep) => words.some((w) => ep.path.toLowerCase().includes(w))) ??
         ENDPOINTS.find((ep) => /search|results|submit|create|order|calc/i.test(ep.path)) ??
         ENDPOINTS[0];
+      if (typeof qVal === "string" && qVal.trim()) {
+        setLoading(true);
+        setError(null);
+        setLastActionLabel(hint);
+        try {
+          const catRes = await apiRequest(
+            "GET",
+            `/api/catalog?q=${encodeURIComponent(qVal.trim())}`
+          );
+          let epData: unknown = null;
+          if (matched) {
+            const p = matched.path.replace("{id}", "1").replace("{item_id}", "1");
+            const reqPath =
+              matched.method === "GET" ? `${p}?q=${encodeURIComponent(qVal.trim())}` : p;
+            epData = await apiRequest(
+              matched.method,
+              reqPath,
+              matched.method === "GET" ? undefined : payload
+            );
+          }
+          setResult({
+            ...(typeof epData === "object" && epData ? epData : {}),
+            catalogSearch: catRes,
+          });
+        } catch (err) {
+          setError(err instanceof Error ? err.message : "Action failed");
+        } finally {
+          setLoading(false);
+        }
+        return;
+      }
       if (matched) {
         void invokeEndpoint(matched, payload, hint);
       } else {
@@ -965,11 +1014,31 @@ export default function App() {
 
   async function handleGlobalSearch(e: React.FormEvent) {
     e.preventDefault();
-    if (!filterText.trim()) return;
-    const searchEp =
-      ENDPOINTS.find((ep) => /search|results|browse|query/i.test(ep.path)) ?? ENDPOINTS[0];
-    if (searchEp) {
-      await invokeEndpoint(searchEp, { query: filterText.trim(), q: filterText.trim() }, "Search");
+    const queryStr = filterText.trim();
+    if (!queryStr) return;
+    setLoading(true);
+    setError(null);
+    setLastActionLabel(`Search: ${queryStr}`);
+    try {
+      const catRes = await apiRequest("GET", `/api/catalog?q=${encodeURIComponent(queryStr)}`);
+      const searchEp =
+        ENDPOINTS.find((ep) => /search|results|browse|query/i.test(ep.path)) ?? ENDPOINTS[0];
+      let epData: unknown = null;
+      if (searchEp) {
+        const epPath = searchEp.path.replace("{id}", "1").replace("{item_id}", "1");
+        const reqPath =
+          searchEp.method === "GET" ? `${epPath}?q=${encodeURIComponent(queryStr)}` : epPath;
+        epData = await apiRequest(
+          searchEp.method,
+          reqPath,
+          searchEp.method === "GET" ? undefined : { query: queryStr, q: queryStr }
+        );
+      }
+      setResult({ ...(typeof epData === "object" && epData ? epData : {}), catalogSearch: catRes });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Search failed");
+    } finally {
+      setLoading(false);
     }
   }
 
@@ -1079,10 +1148,50 @@ export default function App() {
                 </button>
               </div>
               {error && <div className="rx-error" style={{ marginTop: "0.4rem" }}>Error: {error}</div>}
+              {(() => {
+                const obj = result && typeof result === "object" ? (result as Record<string, unknown>) : null;
+                const catSearch = obj?.catalogSearch && typeof obj.catalogSearch === "object"
+                  ? (obj.catalogSearch as Record<string, unknown>)
+                  : null;
+                const hitList =
+                  (Array.isArray(catSearch?.items) ? catSearch?.items : null) ??
+                  (Array.isArray(obj?.catalog) ? obj?.catalog : null);
+                if (!hitList || hitList.length === 0) return null;
+                return (
+                  <div className="rx-grid" style={{ marginTop: "0.6rem" }}>
+                    {hitList.slice(0, 8).map((item, idx) => {
+                      const rec = (item ?? {}) as Record<string, unknown>;
+                      const title = String(rec.title ?? rec.name ?? "Item");
+                      const href = String(rec.href ?? "/");
+                      const summary = String(rec.summary ?? "");
+                      return (
+                        <div
+                          key={idx}
+                          className="rx-media-card"
+                          onClick={() => navigateToHref(href)}
+                          style={{ padding: "0.65rem" }}
+                        >
+                          <div style={{ fontWeight: 600, fontSize: "0.88rem" }}>{title}</div>
+                          {summary && (
+                            <div style={{ fontSize: "0.76rem", color: "var(--fg-muted)", marginTop: "0.2rem" }}>
+                              {summary.slice(0, 100)}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                );
+              })()}
               {result !== null && (
-                <pre style={{ marginTop: "0.4rem", overflowX: "auto", fontSize: "0.78rem", maxHeight: "180px" }}>
-                  {JSON.stringify(result, null, 2)}
-                </pre>
+                <details style={{ marginTop: "0.5rem" }}>
+                  <summary style={{ cursor: "pointer", fontSize: "0.78rem", color: "var(--fg-muted)" }}>
+                    Inspect SQLite / Backend JSON Payload
+                  </summary>
+                  <pre style={{ marginTop: "0.4rem", overflowX: "auto", fontSize: "0.78rem", maxHeight: "180px" }}>
+                    {JSON.stringify(result, null, 2)}
+                  </pre>
+                </details>
               )}
             </section>
           )}
@@ -1090,6 +1199,7 @@ export default function App() {
           <ShadowPageMirror
             html={currentHtml}
             css={currentCss}
+            stylesheetLinks={currentView?.stylesheetLinks ?? []}
             routePath={currentView?.route ?? "/"}
             onNavigate={navigateToHref}
             onActionInvoke={handleShadowAction}

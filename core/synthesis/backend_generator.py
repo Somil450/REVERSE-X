@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from core.domain.behavior import BehavioralIR, IRRule
+from core.domain.discovery import DiscoveryResult
 from core.domain.network import NetworkIntelligenceReport
 from core.synthesis.db_generator import (
     SQLAlchemyPersistenceGenerator,
@@ -254,9 +255,10 @@ class FastAPIBackendGenerator:
         output_dir: Path,
         ir: BehavioralIR,
         network_report: NetworkIntelligenceReport,
+        discovery: DiscoveryResult | None = None,
     ) -> dict[str, object]:
         output_dir.mkdir(parents=True, exist_ok=True)
-        db_meta = self._db_gen.generate(output_dir=output_dir, ir=ir)
+        db_meta = self._db_gen.generate(output_dir=output_dir, ir=ir, discovery=discovery)
 
         endpoints = network_report.endpoints
         rules_by_ep: dict[str, list[IRRule]] = {}
@@ -427,11 +429,31 @@ class FastAPIBackendGenerator:
                     "    return {c.name: getattr(row, c.name) for c in row.__table__.columns}"
                 )
             elif ep.method == "GET":
+                service_lines.append(
+                    "    q = str(payload.get('q', payload.get('query', payload.get('search_query', '')))).strip().lower()"
+                )
                 service_lines.append(f"    rows = db.query(models.{orm_cls}).all()")
                 service_lines.append(
-                    "    return {'items': [{c.name: getattr(r, c.name) for c in r.__table__.columns} for r in rows]}"
+                    "    items = [{c.name: getattr(r, c.name) for c in r.__table__.columns} for r in rows]"
+                )
+                service_lines.append("    cat_rows = db.query(models.PageCatalogORM).all()")
+                service_lines.append(
+                    "    catalog = [{c.name: getattr(r, c.name) for c in r.__table__.columns} for r in cat_rows]"
+                )
+                service_lines.append("    if q:")
+                service_lines.append(
+                    "        items = [it for it in items if any(q in str(v).lower() for v in it.values())] or items"
+                )
+                service_lines.append(
+                    "        catalog = [c for c in catalog if q in str(c.get('title', '')).lower() or q in str(c.get('summary', '')).lower()]"
+                )
+                service_lines.append(
+                    "    return {'items': items[:50], 'catalog': catalog[:30], 'total': len(items) + len(catalog)}"
                 )
             elif ep.method == "POST":
+                service_lines.append(
+                    "    q = str(payload.get('q', payload.get('query', payload.get('search_query', '')))).strip().lower()"
+                )
                 service_lines.append(
                     f"    valid_cols = {{c.name for c in models.{orm_cls}.__table__.columns if c.name not in {{'id', 'created_at'}}}}"
                 )
@@ -446,6 +468,12 @@ class FastAPIBackendGenerator:
                     "    out = {c.name: getattr(row, c.name) for c in row.__table__.columns}"
                 )
                 service_lines.append("    out.update(payload)")
+                service_lines.append("    if q:")
+                service_lines.append("        cat_rows = db.query(models.PageCatalogORM).all()")
+                service_lines.append(
+                    "        out['catalog'] = [{c.name: getattr(r, c.name) for c in r.__table__.columns} "
+                    "for r in cat_rows if q in str(r.title).lower() or q in str(r.summary).lower()][:30]"
+                )
                 service_lines.append("    return out")
             elif ep.method in {"PUT", "PATCH"}:
                 service_lines.append(
@@ -477,14 +505,16 @@ class FastAPIBackendGenerator:
                 sig_args = (
                     "id: str, db: Session = Depends(get_db)"
                     if has_id
-                    else "db: Session = Depends(get_db)"
+                    else "q: str = '', db: Session = Depends(get_db)"
                 )
                 route_lines.append(
                     f"@router.{method_dec}('{ep.path_template}', status_code={status_code})"
                 )
                 route_lines.append(f"def route_{fn_name}({sig_args}) -> dict[str, Any]:")
                 route_lines.append(
-                    f"    return services.{fn_name}(db, {{}}, item_id={'id' if has_id else 'None'})"
+                    f"    return services.{fn_name}(db, {{}}, item_id=id)"
+                    if has_id
+                    else f"    return services.{fn_name}(db, {{'q': q}}, item_id=None)"
                 )
             else:
                 sig_args = (
@@ -613,6 +643,57 @@ class FastAPIBackendGenerator:
                         "",
                     ]
                 )
+
+        # Always expose searchable /api/catalog backed by observed SQLite catalog
+        if ("GET", "/api/catalog") not in seen_routes:
+            seen_routes.add(("GET", "/api/catalog"))
+            service_lines.extend(
+                [
+                    "def crud_list_catalog(db: Session, q: str = '', limit: int = 50, offset: int = 0) -> dict[str, Any]:",
+                    "    rows = db.query(models.PageCatalogORM).all()",
+                    "    items = [{c.name: getattr(r, c.name) for c in r.__table__.columns} for r in rows]",
+                    "    if q:",
+                    "        ql = q.lower()",
+                    "        items = [it for it in items if ql in str(it.get('title', '')).lower() or ql in str(it.get('summary', '')).lower() or ql in str(it.get('href', '')).lower()]",
+                    "    return {'items': items[offset : offset + limit], 'total': len(items)}",
+                    "",
+                ]
+            )
+            route_lines.extend(
+                [
+                    "@router.get('/api/catalog')",
+                    "def route_crud_list_catalog(q: str = '', limit: int = 50, offset: int = 0, db: Session = Depends(get_db)) -> dict[str, Any]:",
+                    "    return services.crud_list_catalog(db, q=q, limit=limit, offset=offset)",
+                    "",
+                ]
+            )
+        if ("POST", "/api/catalog") not in seen_routes:
+            seen_routes.add(("POST", "/api/catalog"))
+            service_lines.extend(
+                [
+                    "def crud_create_catalog(db: Session, payload: dict[str, Any]) -> dict[str, Any]:",
+                    "    row = models.PageCatalogORM(",
+                    "        route=str(payload.get('route', '/'))[:255],",
+                    "        title=str(payload.get('title', payload.get('name', 'Item')))[:255],",
+                    "        summary=str(payload.get('summary', ''))[:1000],",
+                    "        href=str(payload.get('href', '/'))[:512],",
+                    "        category=str(payload.get('category', 'user_created'))[:64],",
+                    "    )",
+                    "    db.add(row)",
+                    "    db.commit()",
+                    "    db.refresh(row)",
+                    "    return {c.name: getattr(row, c.name) for c in row.__table__.columns}",
+                    "",
+                ]
+            )
+            route_lines.extend(
+                [
+                    "@router.post('/api/catalog', status_code=201)",
+                    "def route_crud_create_catalog(payload: dict[str, Any] = Body(default={}), db: Session = Depends(get_db)) -> dict[str, Any]:",
+                    "    return services.crud_create_catalog(db, payload)",
+                    "",
+                ]
+            )
 
         # Explicit 501 stub routes for unresolved unknowns
         for uidx, unk in enumerate(ir.unknowns):

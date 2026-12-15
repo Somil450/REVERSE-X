@@ -2,8 +2,12 @@
 
 import keyword
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from core.domain.behavior import BehavioralIR, IREntity, IRField
+
+if TYPE_CHECKING:
+    from core.domain.discovery import DiscoveryResult
 
 _TYPE_TO_SA = {
     "string": "String(255)",
@@ -78,10 +82,70 @@ def _synthetic_seed_value(field: IRField, idx: int) -> str:
     return f"'synthetic_{_safe_identifier(field.name)}_{idx}'"
 
 
+def _extract_catalog_rows(discovery: "DiscoveryResult | None") -> list[dict[str, str]]:
+    """Collect unique non-sensitive UI sections and links observed during discovery."""
+    if discovery is None:
+        return []
+    rows: list[dict[str, str]] = []
+    seen: set[tuple[str, str]] = set()
+    for page in discovery.pages:
+        route = (page.route_path or "/")[:120]
+        for sec in page.sections:
+            title = str(sec.get("heading") or "").strip()[:180]
+            summary = str(sec.get("summary") or "").strip()[:400]
+            href = str(sec.get("href") or route).strip()[:300]
+            if not title or len(title) < 2:
+                continue
+            key = (title.lower(), href.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(
+                {
+                    "route": route,
+                    "title": title,
+                    "summary": summary,
+                    "href": href,
+                    "category": "section",
+                }
+            )
+            if len(rows) >= 120:
+                return rows
+        for ctrl in page.controls:
+            if not ctrl.visible or not ctrl.href:
+                continue
+            title = (ctrl.name or ctrl.text or "").strip()[:180]
+            href = ctrl.href.strip()[:300]
+            if not title or len(title) < 2:
+                continue
+            key = (title.lower(), href.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            rows.append(
+                {
+                    "route": route,
+                    "title": title,
+                    "summary": f"Observed link on {route}",
+                    "href": href,
+                    "category": "navigation",
+                }
+            )
+            if len(rows) >= 120:
+                return rows
+    return rows
+
+
 class SQLAlchemyPersistenceGenerator:
     """Synthesizes SQLAlchemy ORM models, SQLite/PostgreSQL config, DDL, seeds, and ER diagram."""
 
-    def generate(self, *, output_dir: Path, ir: BehavioralIR) -> dict[str, object]:
+    def generate(
+        self,
+        *,
+        output_dir: Path,
+        ir: BehavioralIR,
+        discovery: "DiscoveryResult | None" = None,
+    ) -> dict[str, object]:
         output_dir.mkdir(parents=True, exist_ok=True)
         entities = ir.entities or [
             IREntity(
@@ -93,6 +157,7 @@ class SQLAlchemyPersistenceGenerator:
                 ],
             )
         ]
+        catalog_rows = _extract_catalog_rows(discovery)
 
         # Infer foreign keys from IR dependencies or `<entity>_id` fields
         entity_tables = {e.name.lower(): _table_name(e.name) for e in entities}
@@ -244,6 +309,45 @@ def get_db() -> Iterator[Session]:
                 seed_lines.append(f"        if db.query(models.{cls_name}ORM).count() == 0:")
                 seed_lines.append(
                     f"            db.add(models.{cls_name}ORM({', '.join(seed_kwargs)}))"
+                )
+
+        # Dedicated searchable PageCatalogORM populated with observed public items
+        model_lines.extend(
+            [
+                "",
+                "class PageCatalogORM(Base):",
+                '    __tablename__ = "page_catalog"',
+                "",
+                "    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)",
+                "    route: Mapped[str] = mapped_column(String(255), default='/')",
+                "    title: Mapped[str] = mapped_column(String(255), default='')",
+                "    summary: Mapped[str] = mapped_column(Text, default='')",
+                "    href: Mapped[str] = mapped_column(String(512), default='/')",
+                "    category: Mapped[str] = mapped_column(String(64), default='section')",
+                "    created_at: Mapped[datetime] = mapped_column(",
+                "        DateTime(timezone=True), default=lambda: datetime.now(UTC)",
+                "    )",
+            ]
+        )
+        sql_lines.append(
+            "CREATE TABLE IF NOT EXISTS page_catalog (\n"
+            "    id INTEGER PRIMARY KEY AUTOINCREMENT,\n"
+            "    route VARCHAR(255),\n"
+            "    title VARCHAR(255),\n"
+            "    summary TEXT,\n"
+            "    href VARCHAR(512),\n"
+            "    category VARCHAR(64),\n"
+            "    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP\n"
+            ");\n"
+        )
+        if catalog_rows:
+            seed_lines.append("        if db.query(models.PageCatalogORM).count() == 0:")
+            for row in catalog_rows:
+                seed_lines.append(
+                    "            db.add(models.PageCatalogORM("
+                    f"route={row['route']!r}, title={row['title']!r}, "
+                    f"summary={row['summary']!r}, href={row['href']!r}, "
+                    f"category={row['category']!r}))"
                 )
 
         seed_lines.append("        db.commit()")

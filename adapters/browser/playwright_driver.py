@@ -120,6 +120,13 @@ class PlaywrightBrowserDriver:
             else "navigation_request"
         )
         source_url = self._page.url if self._page is not None else ""
+        is_passive_asset = rtype in {
+            "stylesheet",
+            "image",
+            "font",
+            "media",
+            "manifest",
+        } or (rtype == "script" and route.request.method == "GET")
         try:
             self._policy.validate_url(url)
             self._policy.validate_http_method(route.request.method)
@@ -127,6 +134,15 @@ class PlaywrightBrowserDriver:
                 await self._on_origin_observed(url, source_url, rel, True)
             await route.continue_()
         except PolicyViolationError as exc:
+            if is_passive_asset:
+                try:
+                    self._policy.validate_public_asset_url(url)
+                    if self._on_origin_observed is not None:
+                        await self._on_origin_observed(url, source_url, rel, False)
+                    await route.continue_()
+                    return
+                except PolicyViolationError:
+                    pass
             if self._on_origin_observed is not None:
                 await self._on_origin_observed(url, source_url, rel, False)
             logger.warning("playwright_blocked_request", url=url, reason=exc.message)
@@ -209,6 +225,12 @@ class PlaywrightBrowserDriver:
             with contextlib.suppress(Exception):
                 await page.wait_for_load_state("networkidle", timeout=400)
             await page.wait_for_timeout(180)
+        # Brief lazy-hydration scroll so below-the-fold feeds, cards, and thumbnails populate
+        with contextlib.suppress(Exception):
+            await page.evaluate("() => window.scrollTo(0, 720)")
+            await page.wait_for_timeout(320)
+            await page.evaluate("() => window.scrollTo(0, 0)")
+            await page.wait_for_timeout(200)
         self._last_http_status = resp.status if resp is not None else None
         final_url = page.url
         self._last_redirected_from = validated if final_url != validated else None
@@ -510,4 +532,9 @@ class PlaywrightBrowserDriver:
             text_excerpt=raw["text_excerpt"],
             captured_html=sanitize_captured_html(str(raw.get("captured_html") or "")),
             captured_css=sanitize_captured_css(str(raw.get("captured_css") or "")),
+            stylesheet_links=[
+                str(u)
+                for u in list(raw.get("stylesheet_links") or [])[:20]
+                if isinstance(u, str) and u.startswith(("http://", "https://"))
+            ],
         )

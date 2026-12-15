@@ -471,3 +471,56 @@ def test_frontend_generator_builds_shadow_mirror_and_sanitizes(tmp_path: Path) -
     assert "Welcome" in blueprint
     # Identical CSS across two routes should be deduplicated into one bundle entry
     assert blueprint.count(".card { padding: 12px; }") == 1
+
+
+def test_public_asset_ssrf_guard_and_catalog_seeding(tmp_path: Path) -> None:
+    import pytest
+
+    from core.domain.behavior import BehavioralIR
+    from core.domain.discovery import DiscoveryResult, PageSnapshot
+    from core.domain.models import ScopePolicy
+    from core.domain.network import NetworkIntelligenceReport
+    from core.exceptions import PolicyViolationError
+    from core.security.policy import SecurityPolicyEngine
+    from core.synthesis.backend_generator import FastAPIBackendGenerator
+
+    pol = SecurityPolicyEngine(
+        ScopePolicy(allowed_domains=["example.com"], allow_local_benchmark=False)
+    )
+    assert (
+        pol.validate_public_asset_url("https://cdn.example.net/style.css")
+        == "https://cdn.example.net/style.css"
+    )
+    with pytest.raises(PolicyViolationError):
+        pol.validate_public_asset_url("http://169.254.169.254/latest/meta-data/")
+    with pytest.raises(PolicyViolationError):
+        pol.validate_public_asset_url("http://127.0.0.1:9001/style.css")
+
+    disc = DiscoveryResult(
+        project_id="p_cat",
+        job_id="j_cat",
+        target_url="https://example.com/",
+        strategy="priority",
+        pages=[
+            PageSnapshot(
+                url="https://example.com/",
+                route_path="/",
+                title="Store",
+                state_hash="h_cat",
+                sections=[
+                    {"heading": "Widget Pro", "summary": "Precision tool", "href": "/items/1"}
+                ],
+            )
+        ],
+    )
+    be_gen = FastAPIBackendGenerator()
+    be_gen.generate(
+        output_dir=tmp_path,
+        ir=BehavioralIR(project_id="p_cat", job_id="j_cat", target_url="https://example.com/"),
+        network_report=NetworkIntelligenceReport(),
+        discovery=disc,
+    )
+    seed_txt = (tmp_path / "seed.py").read_text(encoding="utf-8")
+    routes_txt = (tmp_path / "routes.py").read_text(encoding="utf-8")
+    assert "Widget Pro" in seed_txt
+    assert "/api/catalog" in routes_txt

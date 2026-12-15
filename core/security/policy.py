@@ -38,6 +38,14 @@ class SecurityPolicyEngine:
 
     def validate_url(self, url: str) -> str:
         """Validate URL scheme, host allowlist, SSRF constraints, and blocked path patterns."""
+        return self._validate_url_core(url, enforce_domain_allowlist=True)
+
+    def validate_public_asset_url(self, url: str) -> str:
+        """Validate SSRF/scheme/path rules for passive static CDN assets outside allowed_domains."""
+        return self._validate_url_core(url, enforce_domain_allowlist=False)
+
+    def _validate_url_core(self, url: str, *, enforce_domain_allowlist: bool) -> str:
+        """Shared URL validation helper enforcing SSRF and optional domain allowlisting."""
         parsed = urlparse(url.strip())
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise PolicyViolationError(
@@ -61,7 +69,7 @@ class SecurityPolicyEngine:
         self._assert_ip_allowed(host, url=url, is_loopback_name=is_loopback)
 
         # Domain allowlist check
-        if self.policy.allowed_domains:
+        if enforce_domain_allowlist and self.policy.allowed_domains:
             allowed = {d.lower().strip() for d in self.policy.allowed_domains if d.strip()}
             if host not in allowed and not any(host.endswith(f".{d}") for d in allowed):
                 raise PolicyViolationError(

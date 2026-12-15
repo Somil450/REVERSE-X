@@ -400,7 +400,13 @@ export default function App() {
                   <label className="mb-1 block text-slate-400">Target URL</label>
                   <input
                     value={targetUrl}
-                    onChange={(e) => setTargetUrl(e.target.value)}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setTargetUrl(val);
+                      if (/^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])(:|\/|$)/i.test(val.trim())) {
+                        setAllowLocal(true);
+                      }
+                    }}
                     required
                     type="url"
                     placeholder="https://app.example.com or http://127.0.0.1:9001"
